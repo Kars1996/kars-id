@@ -6,7 +6,7 @@
 
 [![Node](https://img.shields.io/badge/Node-22%2B-5FA04E?logo=nodedotjs&logoColor=white)](https://nodejs.org)
 [![Next.js](https://img.shields.io/badge/Next.js-15.5.28%2B%20or%2016.4.1%2B-000000?logo=nextdotjs&logoColor=white)](https://nextjs.org)
-[![Better Auth](https://img.shields.io/badge/Better%20Auth-1.7.8%2B-000000)](https://www.better-auth.com)
+[![Better Auth](https://img.shields.io/badge/Better%20Auth-1.7.16%2B-000000)](https://www.better-auth.com)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Status](https://img.shields.io/badge/status-early-orange)](#status)
 
