@@ -537,14 +537,17 @@ describe('a shared cache', () => {
   const rules = { '/admin/*': { password: true } } as const;
 
   it('never keeps an answer from behind the lock', async () => {
-    const proxy = () => new Response('mine', { headers: { 'cache-control': 'public, s-maxage=60' } });
+    const proxy = () =>
+      new Response('mine', { headers: { 'cache-control': 'public, s-maxage=60', 'cdn-cache-control': 'max-age=60' } });
     for (const browser of [openBrowser({ rules }), openBrowser({ rules, proxy })]) {
       const locked = await browser.visit('/admin');
       const refused = await browser.visit('/admin', { headers: { 'sec-fetch-dest': 'empty' } });
       const opened = await browser.enterPassword('open sesame');
       const through = await browser.visit('/admin');
-      for (const answer of [locked, refused, opened, through]) {
-        expect(answer.headers.get('cache-control')).toBe('private, no-store');
+      for (const { headers } of [locked, refused, opened, through]) {
+        expect(headers.get('cache-control')).toBe('private, no-store');
+        expect(headers.get('cdn-cache-control')).toBe('no-store');
+        expect(headers.get('surrogate-control')).toBe('no-store');
       }
     }
   });

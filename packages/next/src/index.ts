@@ -41,6 +41,13 @@ const LONGEST_RETURN = 1000;
 // Browsers drop a longer cookie without a word, and the sign-in would start over for ever.
 const LONGEST_COOKIE = 4096;
 const KEEP_IN_BROWSER = 'private, max-age=31536000, immutable';
+const CDN_HEADERS = [
+  'cdn-cache-control',
+  'cloudflare-cdn-cache-control',
+  'netlify-cdn-cache-control',
+  'surrogate-control',
+  'vercel-cdn-cache-control'
+];
 
 function isPageVisit({ method, headers }: NextRequest) {
   if (method !== 'GET' && method !== 'HEAD') return false;
@@ -86,6 +93,8 @@ function keepPrivate(response: Response, path: string) {
   const isThrough = response.headers.has('x-middleware-next');
   const isBuildFile = process.env.NODE_ENV === 'production' && path.startsWith('/_next/static/');
   const copy = copyOf(response);
+  for (const name of CDN_HEADERS) copy.headers.set(name, 'no-store');
+  copy.headers.set('x-accel-expires', '0');
   copy.headers.set('cache-control', isThrough && isBuildFile ? KEEP_IN_BROWSER : 'private, no-store');
   return copy;
 }
