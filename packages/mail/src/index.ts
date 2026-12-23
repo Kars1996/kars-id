@@ -30,6 +30,11 @@ function isSafe(address: string) {
   return url?.protocol === 'https:' || (url?.protocol === 'http:' && LOCAL_HOSTS.has(url.hostname));
 }
 
+function reasonIn(answer: { error?: string | { message?: unknown } } | null, key: string) {
+  const reason = typeof answer?.error === 'object' ? answer.error?.message : answer?.error;
+  return typeof reason === 'string' ? `: ${reason.replaceAll(key, '[key]')}` : '';
+}
+
 async function post(url: string, key: string, body: string) {
   try {
     const response = await fetch(url, {
@@ -40,8 +45,7 @@ async function post(url: string, key: string, body: string) {
       signal: AbortSignal.timeout(TIMEOUT_MS)
     });
     if (response.ok) return null;
-    const answer: unknown = await response.json().catch(() => null);
-    const reason = answer && typeof answer === 'object' && 'error' in answer ? `: ${String(answer.error)}` : '';
+    const reason = reasonIn(await response.json().catch(() => null), key);
     return new MailError(response.status, `The mail server refused the email (${response.status})${reason}`);
   } catch (error) {
     return new MailError(null, 'The mail server did not answer.', { cause: error });

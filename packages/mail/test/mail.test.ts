@@ -50,6 +50,21 @@ describe('sendMail', () => {
     expect(fetched).toHaveBeenCalledTimes(1);
   });
 
+  it('gives a reason that people can read, without the key', async () => {
+    const answers: [unknown, string][] = [
+      [{ error: { message: 'No such sender.' } }, 'The mail server refused the email (400): No such sender.'],
+      [{ error: { code: 7 } }, 'The mail server refused the email (400)'],
+      [
+        { error: 'The key test-key is not valid.' },
+        'The mail server refused the email (400): The key [key] is not valid.'
+      ]
+    ];
+    for (const [answer, message] of answers) {
+      fetched.mockResolvedValue(Response.json(answer, { status: 400 }));
+      await expect(sendMail(MAIL)).rejects.toMatchObject({ message });
+    }
+  });
+
   it('prints the email in development only', async () => {
     vi.stubEnv('KARS_MAIL_KEY', '');
     vi.stubEnv('NODE_ENV', 'development');
