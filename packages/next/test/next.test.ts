@@ -1,0 +1,291 @@
+import { NextRequest } from 'next/server.js';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { withKarsId, type WithKarsIdOptions } from '../src/index.ts';
+import { startKarsId, type TestKarsId } from '@kars/test-server';
+
+const SITE = 'http://localhost:9999';
+const MINUTE = 60_000;
+
+let server: TestKarsId;
+let keys: { clientId: string; clientSecret: string };
+
+beforeAll(async () => {
+  server = await startKarsId();
+  const owner = await server.addPerson('kars');
+  keys = await server.addApp({ redirectUri: `${SITE}/kars-id/callback` }, owner.cookie);
+});
+
+afterAll(() => server.stop());
+
+beforeEach(() => {
+  vi.stubEnv('KARS_ID_CLIENT_ID', keys.clientId);
+  vi.stubEnv('KARS_ID_CLIENT_SECRET', keys.clientSecret);
+  vi.stubEnv('KARS_ID_ISSUER', server.url);
+  vi.stubEnv('KARS_ID_APP_URL', SITE);
+  vi.stubEnv('KARS_ID_COOKIE_SECRET', 'only-for-tests-only-for-tests-only-for-tests');
+  vi.stubEnv('KARS_ID_PAGE_PASSWORD', 'open sesame');
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+
+type Visit = { method?: string; headers?: Record<string, string>; body?: BodyInit };
+
+function openBrowser(options?: WithKarsIdOptions) {
+  const proxy = withKarsId(options);
+  const jar = new Map<string, string>();
+
+  async function visit(address: string, { method = 'GET', headers, body }: Visit = {}) {
+    const cookie = [...jar].map(([name, value]) => `${name}=${value}`).join('; ');
+    const request = new NextRequest(address.startsWith('/') ? SITE + address : address, {
+      method,
+      body,
+      headers: { 'sec-fetch-dest': 'document', cookie, ...headers }
+    });
+    const response = await proxy(request);
+    for (const line of response.headers.getSetCookie()) {
+      const [, name, value] = /^([^=]+)=([^;]*)/.exec(line)!;
+      if (/max-age=0/i.test(line)) jar.delete(name!);
+      else jar.set(name!, value!);
+    }
+    return response;
+  }
+
+  function enterPassword(password: string, to = '/', visitor = '1.1.1.1') {
+    return visit('/kars-id/unlock', {
+      method: 'POST',
+      body: new URLSearchParams({ password, to }),
+      headers: { 'x-forwarded-for': visitor }
+    });
+  }
+
+  async function signIn(address: string, karsCookie: string) {
+    const locked = await visit(address);
+    const landed = await server.visit(locked.headers.get('location')!, karsCookie);
+    return visit(landed.href);
+  }
+
+  return { visit, enterPassword, signIn, jar };
+}
+
+function isThrough(response: Response) {
+  return response.headers.get('x-middleware-next') === '1';
+}
+
+describe('a page password', () => {
+  const rules = { '/*': { password: true } } as const;
+
+  it('opens the page that the visitor asked for', async () => {
+    const browser = openBrowser({ rules });
+    const locked = await browser.visit('/notes?page=2');
+    expect(locked.status).toBe(401);
+    expect(await locked.text()).toContain('value="/notes?page=2"');
+    const opened = await browser.enterPassword('open sesame', '/notes?page=2');
+    expect(opened.headers.get('location')).toBe(`${SITE}/notes?page=2`);
+    expect(isThrough(await browser.visit('/notes?page=2'))).toBe(true);
+  });
+
+  it('refuses a wrong password, and stops after five', async () => {
+    const browser = openBrowser({ rules });
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const wrong = await browser.enterPassword('nope');
+      expect(wrong.status).toBe(401);
+      expect(await wrong.text()).toContain('Wrong password.');
+    }
+    expect((await browser.enterPassword('open sesame')).status).toBe(429);
+    expect((await browser.enterPassword('open sesame', '/', '2.2.2.2')).status).toBe(303);
+  });
+
+  it('allows new tries after a minute', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const browser = openBrowser({ rules });
+    for (let attempt = 0; attempt < 5; attempt += 1) await browser.enterPassword('nope');
+    vi.setSystemTime(Date.now() + MINUTE);
+    expect((await browser.enterPassword('open sesame')).status).toBe(303);
+  });
+
+  it('stops someone who changes address for every try', async () => {
+    const browser = openBrowser({ rules });
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      await browser.enterPassword('nope', '/', `10.0.0.${attempt}`);
+    }
+    expect((await browser.enterPassword('nope', '/', '3.3.3.3')).status).toBe(429);
+  });
+
+  it('locks everyone out when the password changes', async () => {
+    const browser = openBrowser({ rules });
+    await browser.enterPassword('open sesame');
+    vi.stubEnv('KARS_ID_PAGE_PASSWORD', 'something else');
+    expect((await browser.visit('/')).status).toBe(401);
+  });
+
+  it('refuses a made-up cookie', async () => {
+    const browser = openBrowser({ rules });
+    browser.jar.set('kars-id-unlocked', 'eyJhbGciOiJub25lIn0.e30.');
+    expect((await browser.visit('/')).status).toBe(401);
+  });
+
+  it.each(['https://evil.example/', '//evil.example/', '/\\evil.example/', '/..//evil.example'])(
+    'does not send people to %s',
+    async (to) => {
+      const opened = await openBrowser({ rules }).enterPassword('open sesame', to);
+      expect(new URL(opened.headers.get('location')!).origin).toBe(SITE);
+    }
+  );
+
+  it('does not put the address into the page as HTML', async () => {
+    const page = await openBrowser({ rules }).enterPassword('nope', '/"><script>alert(1)</script>');
+    expect(await page.text()).not.toContain('<script>');
+  });
+
+  it('answers a script with 401 and no page', async () => {
+    const answer = await openBrowser({ rules }).visit('/api/notes', {
+      headers: { 'sec-fetch-dest': 'empty' }
+    });
+    expect(answer.status).toBe(401);
+    expect(await answer.json()).toEqual({ error: 'Locked.' });
+  });
+});
+
+describe('access with KARS ID', () => {
+  it('signs in and returns to the page', async () => {
+    const wren = await server.addPerson('wren');
+    const browser = openBrowser();
+    const back = await browser.signIn('/notes?page=2', wren.cookie);
+    expect(back.headers.get('location')).toBe(`${SITE}/notes?page=2`);
+    expect(isThrough(await browser.visit('/notes?page=2'))).toBe(true);
+  });
+
+  it('locks a page for one team', async () => {
+    const moss = await server.addPerson('moss');
+    const rules = { '/admin/*': { team: 'core' }, '/*': { access: true } } as const;
+    const browser = openBrowser({ rules });
+    await browser.signIn('/', moss.cookie);
+    expect(isThrough(await browser.visit('/'))).toBe(true);
+    expect((await browser.visit('/admin')).status).toBe(403);
+    expect((await browser.visit('//ADMIN/users')).status).toBe(403);
+    expect((await browser.visit('/%61dmin')).status).toBe(403);
+  });
+
+  it('shuts out someone who lost access, at the next check', async () => {
+    const juno = await server.addPerson('juno');
+    const browser = openBrowser();
+    await browser.signIn('/', juno.cookie);
+    server.turnedAway.add(juno.email);
+    expect(isThrough(await browser.visit('/'))).toBe(true);
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 6 * MINUTE });
+    const answer = await browser.visit('/', { headers: { 'sec-fetch-dest': 'empty' } });
+    expect(answer.status).toBe(401);
+  });
+
+  it('gives the page the new team at once', async () => {
+    const tide = await server.addPerson('tide');
+    const browser = openBrowser({
+      rules: { '/admin/*': { team: 'core' }, '/*': { access: true } }
+    });
+    await browser.signIn('/', tide.cookie);
+    expect((await browser.visit('/admin')).status).toBe(403);
+    server.teams.set(tide.email, ['core']);
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 6 * MINUTE });
+    const answer = await browser.visit('/admin');
+    expect(isThrough(answer)).toBe(true);
+    const sent = answer.headers.get('x-middleware-request-cookie') ?? '';
+    expect(sent).toContain(browser.jar.get('kars-id-session')!);
+  });
+
+  it('keeps people in while KARS ID is down, until the token ends', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const noor = await server.addPerson('noor');
+    const browser = openBrowser();
+    await browser.signIn('/', noor.cookie);
+    vi.stubGlobal('fetch', async () => Promise.reject(new TypeError('no network')));
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 6 * MINUTE });
+    expect(isThrough(await browser.visit('/'))).toBe(true);
+    vi.setSystemTime(Date.now() + 60 * MINUTE);
+    expect(isThrough(await browser.visit('/'))).toBe(false);
+    vi.unstubAllGlobals();
+  });
+
+  it('says when KARS ID turned someone away', async () => {
+    const begot = await server.addPerson('begot');
+    const browser = openBrowser();
+    const locked = await browser.visit('/');
+    const landed = await server.visit(locked.headers.get('location')!, begot.cookie);
+    server.turnedAway.add(begot.email);
+    const answer = await browser.visit(landed.href);
+    expect(answer.status).toBe(403);
+    expect(await answer.text()).toContain('You can’t open this site');
+  });
+
+  it('refuses a callback that this browser did not start', async () => {
+    const answer = await openBrowser().visit('/kars-id/callback?code=a&state=b');
+    expect(answer.status).toBe(400);
+  });
+
+  it('signs out', async () => {
+    const ren = await server.addPerson('ren');
+    const browser = openBrowser();
+    await browser.signIn('/', ren.cookie);
+    await browser.visit('/kars-id/sign-out', { method: 'POST' });
+    expect(isThrough(await browser.visit('/'))).toBe(false);
+  });
+});
+
+describe('the rules', () => {
+  it('leave pages with no rule open, and public pages too', async () => {
+    const rules = { '/admin/*': { password: true } } as const;
+    const browser = openBrowser({ public: ['/admin/hook'], rules });
+    expect(isThrough(await browser.visit('/about'))).toBe(true);
+    expect(isThrough(await browser.visit('/admin/hook'))).toBe(true);
+    expect((await browser.visit('/admin/hook/more')).status).toBe(401);
+    expect((await browser.visit('/admin')).status).toBe(401);
+    expect(isThrough(await browser.visit('/administrators'))).toBe(true);
+  });
+
+  it('refuse a pattern that would lock nothing', () => {
+    expect(() => withKarsId({ rules: { admin: { access: true } } })).toThrow('/page');
+    expect(() => withKarsId({ rules: { '/a/*/b': { access: true } } })).toThrow('/page');
+  });
+
+  it('refuse an address that hides its path', async () => {
+    expect((await openBrowser().visit('/%zz')).status).toBe(400);
+    expect((await openBrowser().visit('/a%2f..%2fadmin')).status).toBe(400);
+  });
+
+  it('run your own proxy only behind the lock', async () => {
+    const proxy = vi.fn(() => undefined);
+    const browser = openBrowser({ rules: { '/*': { password: true } }, proxy });
+    await browser.visit('/');
+    expect(proxy).not.toHaveBeenCalled();
+    await browser.enterPassword('open sesame');
+    await browser.visit('/');
+    expect(proxy).toHaveBeenCalledOnce();
+  });
+});
+
+describe('a missing setting', () => {
+  it.each(['KARS_ID_CLIENT_ID', 'KARS_ID_CLIENT_SECRET', 'KARS_ID_APP_URL', 'KARS_ID_COOKIE_SECRET'])(
+    'keeps the site locked without %s',
+    async (name) => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.stubEnv(name, '');
+      const answer = await openBrowser().visit('/');
+      expect(answer.status).toBe(503);
+      expect(await answer.text()).not.toContain(name);
+      expect(log.mock.calls[0]?.[0]).toContain(name);
+    }
+  );
+
+  it('keeps the page locked without a password', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubEnv('KARS_ID_PAGE_PASSWORD', '');
+    const browser = openBrowser({ rules: { '/*': { password: true } } });
+    expect((await browser.visit('/')).status).toBe(503);
+    expect((await browser.enterPassword('')).status).toBe(503);
+  });
+});
