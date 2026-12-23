@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { createKarsId, type KarsId } from '../src/index.ts';
+import { KarsIdError, createKarsId, type KarsId } from '../src/index.ts';
 import { startKarsId, type TestKarsId } from '@kars/test-server';
 
 const REDIRECT = 'http://localhost:9999/callback';
@@ -65,6 +65,13 @@ describe('signing in', () => {
     await expect(kars.finish(search, attempt)).rejects.toMatchObject({ code: 'denied' });
   });
 
+  it.each(['server_error', 'temporarily_unavailable'])('does not call %s a refusal', async (problem) => {
+    const { attempt } = await kars.start();
+    const issuer = encodeURIComponent(`${server.url}/api/auth`);
+    const search = `?error=${problem}&state=${attempt.state}&iss=${issuer}`;
+    await expect(kars.finish(search, attempt)).rejects.not.toBeInstanceOf(KarsIdError);
+  });
+
   it('turns away someone who lost access halfway', async () => {
     const moss = await server.addPerson('moss');
     const { url, attempt } = await kars.start();
@@ -87,6 +94,26 @@ describe('checking someone again', () => {
 
   it('returns null for a made-up token', async () => {
     expect(await kars.getUser('nope', wren.id)).toBeNull();
+  });
+
+  it('tells a KARS ID that is out of reach from one bad answer', async () => {
+    const { userinfo_endpoint: userInfo } = await (
+      await fetch(`${server.url}/.well-known/openid-configuration`)
+    ).json();
+    const realFetch = globalThis.fetch;
+    const answers = vi.fn<() => Response>();
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input) === userInfo ? answers() : realFetch(input, init)
+    );
+    const outOfReach = { code: 'unreachable' };
+    answers.mockImplementation(() => {
+      throw new TypeError('no network');
+    });
+    await expect(kars.getUser('any', wren.id)).rejects.toMatchObject(outOfReach);
+    answers.mockImplementation(() => new Response(null, { status: 503 }));
+    await expect(kars.getUser('any', wren.id)).rejects.toMatchObject(outOfReach);
+    answers.mockImplementation(() => new Response(null, { status: 500 }));
+    await expect(kars.getUser('any', wren.id)).rejects.not.toBeInstanceOf(KarsIdError);
   });
 });
 
@@ -147,7 +174,9 @@ describe('a KARS ID that hangs', () => {
     await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve));
     const issuer = `http://localhost:${(silent.address() as AddressInfo).port}`;
     const startedAt = performance.now();
-    await expect(createKarsId({ ...app, redirectUri: REDIRECT, issuer }).start()).rejects.toThrow();
+    await expect(createKarsId({ ...app, redirectUri: REDIRECT, issuer }).getUser('any', wren.id)).rejects.toMatchObject(
+      { code: 'unreachable' }
+    );
     expect(performance.now() - startedAt).toBeLessThan(7000);
     silent.closeAllConnections();
     silent.close();

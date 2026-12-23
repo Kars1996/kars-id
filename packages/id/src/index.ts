@@ -30,12 +30,23 @@ export type KarsSignIn = {
 const TIMEOUT_S = 5;
 const FALLBACK_LIFETIME_S = 60 * 60;
 const REFUSED = new Set([400, 401, 403]);
+const GATEWAY_DOWN = new Set([502, 503, 504]);
+const OUTAGES = new Set(['server_error', 'temporarily_unavailable']);
 
 function refusalStatus(error: unknown) {
   if (error instanceof oidc.WWWAuthenticateChallengeError) return error.status;
   if (error instanceof oidc.ResponseBodyError) return error.status;
   if (error instanceof oidc.ClientError && error.cause instanceof Response) return error.cause.status;
   return null;
+}
+
+function hadNoAnswer(error: unknown) {
+  if (error instanceof oidc.ClientError && error.code === 'OAUTH_TIMEOUT') return true;
+  return error instanceof TypeError || GATEWAY_DOWN.has(refusalStatus(error) ?? 0);
+}
+
+function unreachable(cause: unknown): never {
+  throw new KarsIdError('unreachable', 'KARS ID did not answer.', { cause });
 }
 
 export function createKarsId({ clientId, clientSecret, redirectUri, issuer }: KarsIdOptions) {
@@ -105,6 +116,7 @@ export function createKarsId({ clientId, clientSecret, redirectUri, issuer }: Ka
         sessionId: typeof claims.sid === 'string' ? claims.sid : null
       };
     } catch (error) {
+      if (error instanceof oidc.AuthorizationResponseError && OUTAGES.has(error.error)) throw error;
       if (error instanceof oidc.AuthorizationResponseError || refusalStatus(error) === 403) {
         throw new KarsIdError('denied', 'KARS ID did not let this person in.', { cause: error });
       }
@@ -116,12 +128,13 @@ export function createKarsId({ clientId, clientSecret, redirectUri, issuer }: Ka
   }
 
   async function getUser(accessToken: string, userId: string): Promise<KarsUser | null> {
-    const config = await configure();
+    const config = await configure().catch(unreachable);
     try {
       return toKarsUser(await oidc.fetchUserInfo(config, accessToken, userId));
     } catch (error) {
       const status = refusalStatus(error);
       if (status !== null && REFUSED.has(status)) return null;
+      if (hadNoAnswer(error)) unreachable(error);
       throw error;
     }
   }

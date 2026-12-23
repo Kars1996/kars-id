@@ -1,4 +1,4 @@
-export type KarsIdErrorCode = 'denied' | 'expired' | 'bad_token';
+export type KarsIdErrorCode = 'denied' | 'expired' | 'bad_token' | 'unreachable';
 
 export class KarsIdError extends Error {
   override name = 'KarsIdError';
