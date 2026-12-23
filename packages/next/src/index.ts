@@ -61,13 +61,6 @@ function signInProblem(error: unknown) {
   return { title: 'KARS ID isn’t answering', status: 502 };
 }
 
-function addCookies(response: Response, lines: string[]) {
-  const copy = copyOf(response);
-  for (const line of lines) copy.headers.append('set-cookie', line);
-  return copy;
-}
-
-/** Next marks a static page for shared caches, which would hand it to people outside the lock. */
 /** With a base path and a language, Next hands over `/nl/docs/nl/page` and finds no base path in it. */
 function repairAddress({ nextUrl }: NextRequest) {
   if (nextUrl.basePath || !nextUrl.locale) return;
@@ -82,10 +75,17 @@ function copyOf(response: Response) {
   return new NextResponse(response.body, response);
 }
 
+function addCookies(response: Response, lines: string[]) {
+  const copy = copyOf(response);
+  for (const line of lines) copy.headers.append('set-cookie', line);
+  return copy;
+}
+
+/** Next marks a static page for shared caches, which would hand it to people outside the lock. */
 function keepPrivate(response: Response, path: string) {
   const isThrough = response.headers.has('x-middleware-next');
   const isBuildFile = process.env.NODE_ENV === 'production' && path.startsWith('/_next/static/');
-  const copy = addCookies(response, []);
+  const copy = copyOf(response);
   copy.headers.set('cache-control', isThrough && isBuildFile ? KEEP_IN_BROWSER : 'private, no-store');
   return copy;
 }
@@ -267,6 +267,7 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
   }
 
   return async function karsIdProxy(request: NextRequest): Promise<Response> {
+    repairAddress(request);
     const path = cleanPath(request.nextUrl.pathname);
     if (path === null) return new Response(null, { status: 400 });
     if (path.startsWith(`${ROUTES}/`)) return keepPrivate(await handleRoute(request, path), path);
@@ -286,7 +287,6 @@ export async function getKarsUser(): Promise<KarsUser | null> {
   return session?.user ?? null;
 }
 
-    repairAddress(request);
 export async function requireKarsUser({ team }: { team?: string } = {}): Promise<KarsUser> {
   const user = await getKarsUser();
   if (!user) throw new LockedError('signed_out', 'Sign in with KARS ID first.');
