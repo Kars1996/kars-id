@@ -1,0 +1,31 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Check that the tag and the versions agree
+        run: |
+          for package in id next better-auth mail; do
+            version=$(node -p "require('./packages/$package/package.json').version")
+            test "v$version" = "$GITHUB_REF_NAME" || { echo "::error::$package is $version"; exit 1; }
+          done
+      - run: pnpm check
+      - run: for package in id next better-auth mail; do pnpm --dir "packages/$package" pack --pack-destination ../../release; done
+      - run: gh release create "$GITHUB_REF_NAME" release/*.tgz --verify-tag --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
