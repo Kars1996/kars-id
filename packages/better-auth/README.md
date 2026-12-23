@@ -39,3 +39,5 @@ await authClient.linkSocial({ provider: 'kars', callbackURL: '/settings' });
 ## Signing out
 
 When someone signs out of KARS ID, it posts to `/api/auth/kars-id/logout` and the plugin ends the session that came from that sign-in. Their other devices stay signed in. Register that address with the app, or nothing is sent. This works with `secondaryStorage` too.
+
+With Better Auth's `session.cookieCache` on, a browser keeps an ended session until its cached copy runs out. Keep `maxAge` short.
