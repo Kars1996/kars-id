@@ -27,6 +27,7 @@ export type KarsSignIn = {
   sessionId: string | null;
 };
 
+const TIMEOUT_S = 5;
 const FALLBACK_LIFETIME_S = 60 * 60;
 const REFUSED = new Set([400, 401, 403]);
 
@@ -44,7 +45,8 @@ export function createKarsId({ clientId, clientSecret, redirectUri, issuer }: Ka
 
   async function discover() {
     const config = await oidc.discovery(address, clientId, clientSecret, oidc.ClientSecretBasic(clientSecret), {
-      execute: isLocal(address) ? [oidc.allowInsecureRequests] : []
+      execute: isLocal(address) ? [oidc.allowInsecureRequests] : [],
+      timeout: TIMEOUT_S
     });
     const announced = config.serverMetadata().issuer;
     if (new URL(announced).origin !== address.origin) {
