@@ -22,7 +22,7 @@ export const proxy = withKarsId({
 
 The first rule that matches wins, and a page with no match is open. `withKarsId()` on its own locks the whole site with `access`. Pages in `public` are always open. Pass `proxy` to run your own proxy once someone is through.
 
-Write a pattern as `/page` or `/section/*`, the way the address bar shows it but without the base path or language. The app doesn't start with a pattern that can't match, such as `/admin/` or `/admin/[id]`, or a rule with more than one of the three.
+Write a pattern as `/page` or `/section/*`, the way the address bar shows it but without the base path or language. With a pattern that can't match, such as `/admin/` or `/admin/[id]`, or a rule with more than one of the three, every page fails with an error that says what to fix.
 
 If a setting is missing, the pages stay locked and the server log says which one.
 
