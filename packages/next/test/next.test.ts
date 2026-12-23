@@ -36,6 +36,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+  Reflect.deleteProperty(globalThis, Symbol.for('@kars/id-next'));
 });
 
 type Visit = { method?: string; headers?: Record<string, string>; body?: BodyInit };
@@ -394,6 +395,19 @@ describe('a server action on an open page', () => {
     expect(first).toBeGreaterThan(0);
     await Promise.all([getKarsUser(), getKarsUser(), requireKarsUser()]);
     expect(asked).toHaveBeenCalledTimes(first);
+  });
+
+  it('does not ask again after the proxy just did', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await signInFor('ezra');
+    const down = vi.fn(async () => Promise.reject(new TypeError('no network')));
+    vi.stubGlobal('fetch', down);
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 6 * MINUTE });
+    const browser = openBrowser();
+    browser.jar.set('kars-id-session', jarOfAction.get!('kars-id-session').value);
+    expect(isThrough(await browser.visit('/'))).toBe(true);
+    expect(await getKarsUser()).toMatchObject({ name: 'ezra' });
+    expect(down).toHaveBeenCalledOnce();
   });
 
   it('keeps the newest answer while KARS ID is down', async () => {

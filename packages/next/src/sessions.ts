@@ -6,7 +6,7 @@ import { ROUTES } from './settings.ts';
 const CHECK_EVERY_MS = 5 * 60 * 1000;
 const PAUSE_MS = 60 * 1000;
 
-export function createSessions() {
+function createSessions() {
   let kars: KarsId | undefined;
   let pausedUntil = 0;
   const running = new Map<string, Promise<KarsSession | null>>();
@@ -56,4 +56,12 @@ export function createSessions() {
   }
 
   return { connect, recheck };
+}
+
+const SHARED = Symbol.for('@kars/id-next');
+const shared: typeof globalThis & { [SHARED]?: ReturnType<typeof createSessions> } = globalThis;
+
+/** Next bundles the proxy apart from the pages. A global lets one check count for both. */
+export function getSessions() {
+  return (shared[SHARED] ??= createSessions());
 }

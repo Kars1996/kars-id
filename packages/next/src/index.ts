@@ -23,7 +23,7 @@ import { checkNext } from './next-version.ts';
 import { noticePage, passwordPage } from './pages.ts';
 import { createTryLimit, isSame } from './password.ts';
 import { cleanPath, readRules, type KarsRule } from './rules.ts';
-import { createSessions } from './sessions.ts';
+import { getSessions } from './sessions.ts';
 import { ACCESS_ENV, PASSWORD_ENV, ROUTES, missing } from './settings.ts';
 
 export type { KarsUser } from '@kars/id';
@@ -41,8 +41,6 @@ const LONGEST_RETURN = 1000;
 // Browsers drop a longer cookie without a word, and the sign-in would start over for ever.
 const LONGEST_COOKIE = 4096;
 const KEEP_IN_BROWSER = 'private, max-age=31536000, immutable';
-
-const sessions = createSessions();
 
 function isPageVisit({ method, headers }: NextRequest) {
   if (method !== 'GET' && method !== 'HEAD') return false;
@@ -83,7 +81,7 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
   checkNext(nextPackage.version);
   const findRule = readRules(open, rules);
   const takeTry = createTryLimit();
-  const { connect, recheck } = createSessions();
+  const { connect, recheck } = getSessions();
   const warned = new Set<string>();
 
   function refuseWithout(names: string[]) {
@@ -271,7 +269,7 @@ export async function getKarsUser(): Promise<KarsUser | null> {
   const token = (await cookies()).get(cookieNames.session)?.value;
   if (missing(ACCESS_ENV).length > 0) return null;
   const saved = await openSession(token, cookieSecret()!);
-  const session = saved && (await sessions.recheck(saved));
+  const session = saved && (await getSessions().recheck(saved));
   return session?.user ?? null;
 }
 
