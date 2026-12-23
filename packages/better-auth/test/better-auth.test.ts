@@ -171,3 +171,14 @@ describe('without keys', () => {
     expect((await app.send('/sign-in/social', { provider: 'kars' })).status).toBe(404);
   });
 });
+
+  it.each(['closed', 'ask'] as const)('leaves email sign-up to the app with %s', async (newAccounts) => {
+    const app = await startApp({ clientId: '', clientSecret: '', newAccounts });
+    const body = { name: 'ren', email: 'ren@example.com', password: 'a-long-test-password' };
+    expect((await app.send('/sign-up/email', body)).status).toBe(200);
+  });
+
+  it('stops the app when only one is set', () => {
+    expect(() => karsId({ clientId: 'one', clientSecret: '' })).toThrow('KARS_ID_CLIENT_SECRET');
+    expect(() => karsId({ clientId: '', clientSecret: 'one' })).toThrow('KARS_ID_CLIENT_ID');
+  });

@@ -31,7 +31,10 @@ export function karsId({
   newAccounts = 'ask',
   keepEmailSignUp = false
 }: KarsIdPluginOptions = {}): BetterAuthPlugin {
-  if (!clientId || !clientSecret) return { id: 'kars-id' };
+  if (!clientId && !clientSecret) return { id: 'kars-id' };
+  if (!clientId || !clientSecret) {
+    throw new Error(`Set ${clientId ? 'KARS_ID_CLIENT_SECRET' : 'KARS_ID_CLIENT_ID'} too, or neither.`);
+  }
 
   const provider = genericOAuth({
     config: [
