@@ -431,6 +431,25 @@ describe('access with KARS ID', () => {
     expect(isThrough(await browser.visit('/', { headers: { 'sec-fetch-dest': 'empty' } }))).toBe(false);
   });
 
+  it('ends a session within the hour, even when its token lasts longer', async () => {
+    const yara = await server.addPerson('yara');
+    const browser = openBrowser();
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const answer = await realFetch(input, init);
+      if (!String(input).endsWith('/token')) return answer;
+      return Response.json({ ...(await answer.json()), expires_in: 24 * 60 * 60 });
+    });
+    await browser.signIn('/', yara.cookie);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubGlobal('fetch', async () => Promise.reject(new TypeError('no network')));
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 59 * MINUTE });
+    expect(isThrough(await browser.visit('/'))).toBe(true);
+    vi.setSystemTime(Date.now() + 2 * MINUTE);
+    expect(isThrough(await browser.visit('/'))).toBe(false);
+  });
+
   it('does not blame the visitor when KARS ID has a problem', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const browser = openBrowser();

@@ -40,6 +40,7 @@ const OPEN_ATTEMPTS = 3;
 const LONGEST_RETURN = 1000;
 // Browsers drop a longer cookie without a word, and the sign-in would start over for ever.
 const LONGEST_COOKIE = 4096;
+const LONGEST_SESSION_MS = 60 * 60 * 1000;
 const KEEP_IN_BROWSER = 'private, max-age=31536000, immutable';
 const CDN_HEADERS = [
   'cdn-cache-control',
@@ -177,7 +178,8 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
     try {
       if (!attempt) throw new KarsIdError('expired', 'No sign-in is open in this browser.');
       const { sessionId: _, ...signedIn } = await connect().finish(request.nextUrl.search, attempt);
-      const line = await sessionCookie({ ...signedIn, checkedAt: Date.now() }, secret);
+      const expiresAt = Math.min(signedIn.expiresAt, Date.now() + LONGEST_SESSION_MS);
+      const line = await sessionCookie({ ...signedIn, expiresAt, checkedAt: Date.now() }, secret);
       return line ? addCookies(goTo(request, returnTo), [forget, line]) : addCookies(tooManyTeams(), [forget]);
     } catch (error) {
       const link = signInLink(request, 'Try again', returnTo);
