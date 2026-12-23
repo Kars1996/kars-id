@@ -79,6 +79,15 @@ function addCookies(response: Response, lines: string[]) {
   return copy;
 }
 
+/** Next marks a static page for shared caches, which would hand it to people outside the lock. */
+function keepPrivate(response: Response, path: string) {
+  const isThrough = response.headers.has('x-middleware-next');
+  const isBuildFile = process.env.NODE_ENV === 'production' && path.startsWith('/_next/static/');
+  const copy = addCookies(response, []);
+  copy.headers.set('cache-control', isThrough && isBuildFile ? KEEP_IN_BROWSER : 'private, no-store');
+  return copy;
+}
+
 export function withKarsId({ public: open = [], rules = { '/*': { access: true } }, proxy }: WithKarsIdOptions = {}) {
   checkNext(nextPackage.version);
   const findRule = readRules(open, rules);
@@ -249,6 +258,7 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
     }
     if (session === saved) return pass(request);
     const line = await sessionCookie(session, secret);
+    if (!line) return tooManyTeams();
     // The page that renders now must read the new answer too, not only the next request.
     request.cookies.set(cookieNames.session, line.slice(line.indexOf('=') + 1, line.indexOf(';')));
     return pass(request, [line]);
@@ -257,12 +267,11 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
   return async function karsIdProxy(request: NextRequest): Promise<Response> {
     const path = cleanPath(request.nextUrl.pathname);
     if (path === null) return new Response(null, { status: 400 });
-    if (path.startsWith(`${ROUTES}/`)) return handleRoute(request, path);
-    if (!line) return tooManyTeams();
+    if (path.startsWith(`${ROUTES}/`)) return keepPrivate(await handleRoute(request, path), path);
     const rule = findRule(path);
     if (!rule) return pass(request);
-    if (rule.password) return checkPassword(request);
-    return checkPerson(request, rule.team ?? null);
+    const response = rule.password ? await checkPassword(request) : await checkPerson(request, rule.team ?? null);
+    return keepPrivate(response, path);
   };
 }
 

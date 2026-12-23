@@ -472,6 +472,39 @@ describe('the rules', () => {
   });
 });
 
+describe('a shared cache', () => {
+  const rules = { '/admin/*': { password: true } } as const;
+
+  it('never keeps an answer from behind the lock', async () => {
+    const proxy = () => new Response('mine', { headers: { 'cache-control': 'public, s-maxage=60' } });
+    for (const browser of [openBrowser({ rules }), openBrowser({ rules, proxy })]) {
+      const locked = await browser.visit('/admin');
+      const refused = await browser.visit('/admin', { headers: { 'sec-fetch-dest': 'empty' } });
+      const opened = await browser.enterPassword('open sesame');
+      const through = await browser.visit('/admin');
+      for (const answer of [locked, refused, opened, through]) {
+        expect(answer.headers.get('cache-control')).toBe('private, no-store');
+      }
+    }
+  });
+
+  it('keeps open pages as Next made them', async () => {
+    expect((await openBrowser({ rules }).visit('/about')).headers.get('cache-control')).toBeNull();
+  });
+
+  it('lets browsers keep locked scripts, because their names change with the content', async () => {
+    const browser = openBrowser({ rules: { '/*': { password: true } } });
+    await browser.enterPassword('open sesame');
+    const script = () => browser.visit('/_next/static/chunks/a.js', { headers: { 'sec-fetch-dest': 'script' } });
+    expect((await script()).headers.get('cache-control')).toBe('private, no-store');
+    vi.stubEnv('NODE_ENV', 'production');
+    browser.jar.set('__Host-kars-id-unlocked', browser.jar.get('kars-id-unlocked')!);
+    expect((await script()).headers.get('cache-control')).toBe('private, max-age=31536000, immutable');
+    browser.jar.clear();
+    expect((await script()).headers.get('cache-control')).toBe('private, no-store');
+  });
+});
+
 describe('a missing setting', () => {
   it.each(['KARS_ID_CLIENT_ID', 'KARS_ID_CLIENT_SECRET', 'KARS_ID_APP_URL', 'KARS_ID_COOKIE_SECRET'])(
     'keeps the site locked without %s',
