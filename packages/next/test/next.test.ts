@@ -472,6 +472,20 @@ describe('the rules', () => {
     expect(() => withKarsId({ public: [pattern] })).toThrow('/page');
   });
 
+  it.each<WithKarsIdOptions>([
+    { rules: { '/*': { access: true }, '/admin/*': { team: 'core' } } },
+    { rules: { '/admin/*': { access: true }, '/Admin/users': { team: 'core' } } },
+    { rules: { '/admin': { access: true }, '/ADMIN': { team: 'core' } } },
+    { public: ['/admin/*'], rules: { '/admin/*': { team: 'core' } } }
+  ])('refuse a rule that another one hides: %j', (options) => {
+    expect(() => withKarsId(options)).toThrow('never used');
+  });
+
+  it('allow a wide rule after a narrow one', () => {
+    const rules = { '/admin': { access: true }, '/admin/*': { password: true }, '/*': { access: true } } as const;
+    expect(() => withKarsId({ public: ['/admin/hook'], rules })).not.toThrow();
+  });
+
   it('match any case and any alphabet', async () => {
     const browser = openBrowser({ rules: { '/Admin/*': { password: true }, '/café/*': { password: true } } });
     expect((await browser.visit('/admin/users')).status).toBe(401);

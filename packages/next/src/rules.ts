@@ -3,7 +3,7 @@ export type KarsRule =
   | { team: string; access?: never; password?: never }
   | { password: true; access?: never; team?: never };
 
-type Match = (path: string) => boolean;
+type Pattern = { base: string; isPrefix: boolean };
 
 const ANY_SITE = 'http://localhost';
 
@@ -25,7 +25,7 @@ function canMatch(path: string) {
   return cleanPath(new URL(path, ANY_SITE).pathname) === path;
 }
 
-function matcher(pattern: string): Match {
+function readPattern(pattern: string): Pattern {
   const isPrefix = pattern.endsWith('/*');
   const base = (isPrefix ? pattern.slice(0, -2) : pattern).toLowerCase();
   const isWholeSite = isPrefix && base === '';
@@ -34,8 +34,15 @@ function matcher(pattern: string): Match {
       `The pattern "${pattern}" matches no page. Write /page or /section/*, with no slash at the end and no : [ ] ( ) ? # or %.`
     );
   }
-  if (!isPrefix) return (path) => path === base;
-  return (path) => path === base || path.startsWith(`${base}/`);
+  return { base, isPrefix };
+}
+
+function matches({ base, isPrefix }: Pattern, path: string) {
+  return path === base || (isPrefix && path.startsWith(`${base}/`));
+}
+
+function covers(wide: Pattern, narrow: Pattern) {
+  return matches(wide, narrow.base) && (wide.isPrefix || !narrow.isPrefix);
 }
 
 function checkRule(pattern: string, { access, team, password }: KarsRule) {
@@ -45,13 +52,18 @@ function checkRule(pattern: string, { access, team, password }: KarsRule) {
 }
 
 export function readRules(open: string[], rules: Record<string, KarsRule>) {
-  const openTo = open.map(matcher);
-  const locks = Object.entries(rules).map(([pattern, rule]) => {
+  const openTo = open.map(readPattern);
+  const locks: { on: Pattern; rule: KarsRule }[] = [];
+  for (const [pattern, rule] of Object.entries(rules)) {
     checkRule(pattern, rule);
-    return { on: matcher(pattern), rule };
-  });
+    const on = readPattern(pattern);
+    if ([...openTo, ...locks.map((lock) => lock.on)].some((earlier) => covers(earlier, on))) {
+      throw new Error(`The rule for "${pattern}" is never used, because a public page or a rule above it covers it.`);
+    }
+    locks.push({ on, rule });
+  }
   return (path: string): KarsRule | null => {
-    if (openTo.some((matches) => matches(path))) return null;
-    return locks.find(({ on }) => on(path))?.rule ?? null;
+    if (openTo.some((pattern) => matches(pattern, path))) return null;
+    return locks.find(({ on }) => matches(on, path))?.rule ?? null;
   };
 }
