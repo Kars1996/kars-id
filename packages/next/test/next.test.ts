@@ -1,3 +1,4 @@
+import { NextURL } from 'next/dist/server/web/next-url.js';
 import { NextRequest } from 'next/server.js';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -9,6 +10,7 @@ const jarOfAction = vi.hoisted((): ActionCookies => ({}));
 vi.mock('next/headers.js', () => ({ cookies: async () => jarOfAction }));
 
 const SITE = 'http://localhost:9999';
+const translated = { basePath: '/docs', i18n: { locales: ['en', 'nl'], defaultLocale: 'en' } };
 const MINUTE = 60_000;
 
 let server: TestKarsId;
@@ -43,18 +45,34 @@ type Visit = { method?: string; headers?: Record<string, string>; body?: BodyIni
 
 type NextConfig = NonNullable<ConstructorParameters<typeof NextRequest>[1]>['nextConfig'];
 
+/** Next puts the language in front of the whole address, base path included, before it runs the proxy. */
+function asNextSends(address: string, nextConfig: NextConfig) {
+  const url = new URL(address, SITE);
+  if (!nextConfig?.i18n) return url.href;
+  const { locales, defaultLocale } = nextConfig.i18n;
+  const first = url.pathname
+    .replace(nextConfig.basePath ?? '', '')
+    .split('/')[1]
+    ?.toLowerCase();
+  const locale = locales.find((name) => name.toLowerCase() === first) ?? defaultLocale;
+  return new NextURL(`${url.origin}/${locale}${url.pathname}${url.search}`, { nextConfig }).href;
+}
+
 function openBrowser(options?: WithKarsIdOptions, nextConfig?: NextConfig) {
   const proxy = withKarsId(options);
   const jar = new Map<string, string>();
 
   async function visit(address: string, { method = 'GET', headers, body }: Visit = {}) {
     const cookie = [...jar].map(([name, value]) => `${name}=${value}`).join('; ');
-    const request = new NextRequest(address.startsWith('/') ? SITE + address : address, {
-      method,
-      body,
-      nextConfig,
-      headers: { 'sec-fetch-dest': 'document', cookie, ...headers }
-    });
+    const request = new NextRequest(
+      nextConfig ? asNextSends(address, nextConfig) : address.replace(/^\//, `${SITE}/`),
+      {
+        method,
+        body,
+        nextConfig,
+        headers: { 'sec-fetch-dest': 'document', cookie, ...headers }
+      }
+    );
     const response = await proxy(request);
     for (const line of response.headers.getSetCookie()) {
       const [, name, value] = /^([^=]+)=([^;]*)/.exec(line)!;
@@ -293,9 +311,8 @@ describe('access with KARS ID', () => {
 
   it('returns to the same language, under the same base path', async () => {
     const nils = await server.addPerson('nils');
-    const nextConfig = { basePath: '/docs', i18n: { locales: ['en', 'nl'], defaultLocale: 'en' } };
     for (const address of ['/docs/nl/notes?page=2', '/docs/notes', '/docs/nl']) {
-      const browser = openBrowser({}, nextConfig);
+      const browser = openBrowser({}, translated);
       const locked = await browser.visit(address);
       const { search } = await server.visit(locked.headers.get('location')!, nils.cookie);
       const back = await browser.visit(`/docs/kars-id/callback${search}`);
@@ -473,6 +490,22 @@ describe('the rules', () => {
   it('refuse an address that hides its path', async () => {
     expect((await openBrowser().visit('/%zz')).status).toBe(400);
     expect((await openBrowser().visit('/a%2f..%2fadmin')).status).toBe(400);
+  });
+
+  it('see through a base path and a language together', async () => {
+    const seen: string[] = [];
+    const proxy = ({ nextUrl }: NextRequest) => void seen.push(nextUrl.basePath + nextUrl.pathname);
+    const browser = openBrowser(
+      { public: ['/admin/hook'], rules: { '/admin/*': { password: true } }, proxy },
+      translated
+    );
+    for (const address of ['/docs/admin', '/docs/nl/admin', '/docs/NL/admin/users', '/docs/en/admin']) {
+      expect((await browser.visit(address)).status).toBe(401);
+    }
+    for (const address of ['/docs/nl/about', '/docs/nl/admin/hook']) {
+      expect(isThrough(await browser.visit(address))).toBe(true);
+    }
+    expect(seen).toEqual(['/docs/about', '/docs/admin/hook']);
   });
 
   it('run your own proxy only behind the lock', async () => {

@@ -62,13 +62,26 @@ function signInProblem(error: unknown) {
 }
 
 function addCookies(response: Response, lines: string[]) {
-  // The headers of some responses are frozen, so the cookies go on a copy.
-  const copy = new NextResponse(response.body, response);
+  const copy = copyOf(response);
   for (const line of lines) copy.headers.append('set-cookie', line);
   return copy;
 }
 
 /** Next marks a static page for shared caches, which would hand it to people outside the lock. */
+/** With a base path and a language, Next hands over `/nl/docs/nl/page` and finds no base path in it. */
+function repairAddress({ nextUrl }: NextRequest) {
+  if (nextUrl.basePath || !nextUrl.locale) return;
+  const { origin, pathname, search } = nextUrl;
+  const rest = nextUrl.clone();
+  rest.href = origin + pathname + search;
+  if (rest.basePath) nextUrl.href = origin + pathname + search;
+}
+
+/** The headers of some responses are frozen. */
+function copyOf(response: Response) {
+  return new NextResponse(response.body, response);
+}
+
 function keepPrivate(response: Response, path: string) {
   const isThrough = response.headers.has('x-middleware-next');
   const isBuildFile = process.env.NODE_ENV === 'production' && path.startsWith('/_next/static/');
@@ -273,6 +286,7 @@ export async function getKarsUser(): Promise<KarsUser | null> {
   return session?.user ?? null;
 }
 
+    repairAddress(request);
 export async function requireKarsUser({ team }: { team?: string } = {}): Promise<KarsUser> {
   const user = await getKarsUser();
   if (!user) throw new LockedError('signed_out', 'Sign in with KARS ID first.');
