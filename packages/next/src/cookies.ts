@@ -1,4 +1,4 @@
-import { EncryptJWT, SignJWT, jwtDecrypt, jwtVerify } from 'jose';
+import { EncryptJWT, SignJWT, base64url, jwtDecrypt, jwtVerify } from 'jose';
 
 import type { KarsAttempt, KarsSignIn } from '@kars/id';
 
@@ -20,13 +20,18 @@ export const cookieNames = {
   get session() {
     return cookieName('session');
   },
-  get attempt() {
-    return cookieName('attempt');
+  get attempts() {
+    return cookieName('attempt-');
   },
   get unlocked() {
     return cookieName('unlocked');
   }
 };
+
+export async function attemptCookie(state: string) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(state));
+  return cookieNames.attempts + base64url.encode(new Uint8Array(digest)).slice(0, 16);
+}
 
 export function cookieLine(name: string, value: string, maxAge: number) {
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';

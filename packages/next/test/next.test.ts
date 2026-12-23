@@ -4,7 +4,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { getKarsUser, requireKarsUser, withKarsId, type WithKarsIdOptions } from '../src/index.ts';
 import { startKarsId, type TestKarsId } from '@kars/test-server';
 
-const jarOfAction = vi.hoisted(() => ({ get: (_: string): { value: string } | undefined => undefined }));
+type ActionCookies = { get?: (name: string) => { value: string } };
+const jarOfAction = vi.hoisted((): ActionCookies => ({}));
 vi.mock('next/headers.js', () => ({ cookies: async () => jarOfAction }));
 
 const SITE = 'http://localhost:9999';
@@ -270,6 +271,40 @@ describe('access with KARS ID', () => {
   it('refuses a callback that this browser did not start', async () => {
     const answer = await openBrowser().visit('/kars-id/callback?code=a&state=b');
     expect(answer.status).toBe(400);
+  });
+
+  it('finishes sign-ins that were opened in two tabs', async () => {
+    const tess = await server.addPerson('tess');
+    const browser = openBrowser();
+    const [one, two] = [await browser.visit('/one'), await browser.visit('/two')];
+    for (const [tab, page] of [
+      [one, '/one'],
+      [two, '/two']
+    ] as const) {
+      const landed = await server.visit(tab.headers.get('location')!, tess.cookie);
+      expect((await browser.visit(landed.href)).headers.get('location')).toBe(SITE + page);
+    }
+    expect([...browser.jar.keys()]).toEqual(['kars-id-session']);
+  });
+
+  it('keeps a sign-in open when someone else calls the callback', async () => {
+    const finn = await server.addPerson('finn');
+    const browser = openBrowser();
+    const locked = await browser.visit('/');
+    expect((await browser.visit('/kars-id/callback?code=a&state=b')).status).toBe(400);
+    const landed = await server.visit(locked.headers.get('location')!, finn.cookie);
+    expect((await browser.visit(landed.href)).status).toBe(303);
+  });
+
+  it('keeps only the last few sign-ins that nobody finished', async () => {
+    const browser = openBrowser();
+    const names = new Set<string>();
+    for (let visit = 0; visit < 8; visit += 1) {
+      await browser.visit('/');
+      for (const name of browser.jar.keys()) names.add(name);
+    }
+    expect(names.size).toBe(8);
+    expect([...browser.jar.keys()]).toEqual([...names].slice(-3));
   });
 
   it('signs out', async () => {

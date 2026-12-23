@@ -6,6 +6,7 @@ import { NextResponse, type NextRequest } from 'next/server.js';
 import {
   ATTEMPT_LIFETIME_S,
   UNLOCK_LIFETIME_S,
+  attemptCookie,
   cookieLine,
   cookieNames,
   cookieSecret,
@@ -36,6 +37,7 @@ export type WithKarsIdOptions = {
 
 // Older versions let a visitor skip the proxy with one header (CVE-2025-29927).
 const OLDEST_NEXT = [15, 2, 3];
+const OPEN_ATTEMPTS = 3;
 
 const sessions = createSessions();
 
@@ -116,7 +118,12 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
     try {
       const { url, attempt } = await connect().start();
       const saved = await sealAttempt({ ...attempt, returnTo }, cookieSecret()!);
-      return addCookies(NextResponse.redirect(url, 303), [cookieLine(cookieNames.attempt, saved, ATTEMPT_LIFETIME_S)]);
+      const open = request.cookies.getAll().filter(({ name }) => name.startsWith(cookieNames.attempts));
+      return addCookies(NextResponse.redirect(url, 303), [
+        // Browsers send the oldest cookie first.
+        ...open.slice(0, 1 - OPEN_ATTEMPTS).map(({ name }) => cookieLine(name, '', 0)),
+        cookieLine(await attemptCookie(attempt.state), saved, ATTEMPT_LIFETIME_S)
+      ]);
     } catch (error) {
       console.error('[kars-id] KARS ID did not answer.', error);
       return noticePage({
@@ -134,8 +141,9 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
 
   async function finishSignIn(request: NextRequest) {
     const secret = cookieSecret()!;
-    const attempt = await openAttempt(request.cookies.get(cookieNames.attempt)?.value, secret);
-    const forget = cookieLine(cookieNames.attempt, '', 0);
+    const name = await attemptCookie(request.nextUrl.searchParams.get('state') ?? '');
+    const attempt = await openAttempt(request.cookies.get(name)?.value, secret);
+    const forget = cookieLine(name, '', 0);
     const returnTo = attempt?.returnTo ?? '/';
     try {
       if (!attempt) throw new KarsIdError('expired', 'No sign-in is open in this browser.');
