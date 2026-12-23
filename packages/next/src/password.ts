@@ -5,24 +5,20 @@ const TRIES_FOR_ALL = 60;
 
 export function createTryLimit() {
   let startedAt = 0;
-  let total = 0;
-  const visitors = new Map<string, number>();
+  let tries: string[] = [];
 
-  function isFull(visitor: string) {
+  return function takeTry(visitor: string) {
     if (Date.now() - startedAt >= WINDOW_MS) {
       startedAt = Date.now();
-      total = 0;
-      visitors.clear();
+      tries = [];
     }
-    return total >= TRIES_FOR_ALL || (visitors.get(visitor) ?? 0) >= TRIES;
-  }
-
-  function countWrong(visitor: string) {
-    total += 1;
-    visitors.set(visitor, (visitors.get(visitor) ?? 0) + 1);
-  }
-
-  return { isFull, countWrong };
+    if (tries.length >= TRIES_FOR_ALL || tries.filter((other) => other === visitor).length >= TRIES) return null;
+    const current = tries;
+    current.push(visitor);
+    return function giveBack() {
+      current.splice(current.indexOf(visitor), 1);
+    };
+  };
 }
 
 async function fingerprint(text: string, key: CryptoKey) {

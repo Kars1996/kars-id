@@ -100,6 +100,21 @@ describe('a page password', () => {
     expect((await browser.enterPassword('open sesame', '/', '2.2.2.2')).status).toBe(303);
   });
 
+  it('counts tries that arrive together', async () => {
+    const browser = openBrowser({ rules });
+    const answers = await Promise.all(Array.from({ length: 50 }, () => browser.enterPassword('nope')));
+    expect(answers.filter(({ status }) => status === 401)).toHaveLength(5);
+    expect(answers.filter(({ status }) => status === 429)).toHaveLength(45);
+  });
+
+  it('does not count the right password', async () => {
+    const browser = openBrowser({ rules });
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      expect((await browser.enterPassword('open sesame')).status).toBe(303);
+    }
+    expect((await browser.enterPassword('nope')).status).toBe(401);
+  });
+
   it('allows new tries after a minute', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const browser = openBrowser({ rules });

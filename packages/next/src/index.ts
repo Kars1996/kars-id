@@ -81,7 +81,7 @@ function addCookies(response: Response, lines: string[]) {
 export function withKarsId({ public: open = [], rules = { '/*': { access: true } }, proxy }: WithKarsIdOptions = {}) {
   checkNext(nextPackage.version);
   const findRule = readRules(open, rules);
-  const limit = createTryLimit();
+  const takeTry = createTryLimit();
   const warned = new Set<string>();
   let kars: KarsId | undefined;
 
@@ -173,16 +173,16 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
     const form = await request.formData().catch(() => null);
     const returnTo = safeReturn(request, form?.get('to'));
     const action = linkTo(request, '/unlock');
-    const visitor = visitorOf(request);
-    if (limit.isFull(visitor)) {
+    const giveBack = takeTry(visitorOf(request));
+    if (!giveBack) {
       const problem = 'Too many tries. Wait a minute.';
       return passwordPage({ action, returnTo, problem, status: 429 });
     }
     const password = process.env.KARS_ID_PAGE_PASSWORD!;
     if (!(await isSame(String(form?.get('password') ?? ''), password))) {
-      limit.countWrong(visitor);
       return passwordPage({ action, returnTo, problem: 'Wrong password.' });
     }
+    giveBack();
     return addCookies(goTo(request, returnTo), [
       cookieLine(cookieNames.unlocked, await signUnlock(password, cookieSecret()!), UNLOCK_LIFETIME_S)
     ]);
