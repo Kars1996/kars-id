@@ -236,6 +236,8 @@ importers:
         specifier: workspace:*
         version: link:../test-server
 
+  packages/mail: {}
+
   packages/next:
     dependencies:
       jose:
