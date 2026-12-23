@@ -1,7 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 
-import { betterAuth } from 'better-auth';
+import { betterAuth, type BetterAuthOptions } from 'better-auth';
 import { getMigrations } from 'better-auth/db/migration';
+import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { karsId, type KarsIdPluginOptions } from '../src/index.ts';
@@ -38,7 +39,7 @@ afterAll(async () => {
   await server.stop();
 });
 
-async function startApp(options: KarsIdPluginOptions = {}) {
+async function startApp(options: KarsIdPluginOptions = {}, settings: BetterAuthOptions = {}) {
   const auth = betterAuth({
     baseURL: APP,
     secret: 'only-for-tests-only-for-tests-only-for-tests',
@@ -46,7 +47,8 @@ async function startApp(options: KarsIdPluginOptions = {}) {
     logger: { level: 'error' },
     rateLimit: { enabled: false },
     emailAndPassword: { enabled: true },
-    plugins: [karsId({ ...keys, issuer: server.url, ...options })]
+    plugins: [karsId({ ...keys, issuer: server.url, ...options })],
+    ...settings
   });
   await (await getMigrations(auth.options)).runMigrations();
 
@@ -67,6 +69,12 @@ async function startApp(options: KarsIdPluginOptions = {}) {
     return { cookie: cookiesOf(done), location: done.headers.get('location') ?? '' };
   }
 
+  async function link(cookie: string, browser: string) {
+    const started = await send('/link-social', { provider: 'kars', callbackURL: '/' }, cookie);
+    const landed = await server.visit((await started.json()).url, browser);
+    await auth.handler(new Request(landed, { headers: { cookie: `${cookie}; ${cookiesOf(started)}` } }));
+  }
+
   async function session(cookie: string) {
     return auth.api.getSession({ headers: new Headers({ cookie }) });
   }
@@ -75,12 +83,29 @@ async function startApp(options: KarsIdPluginOptions = {}) {
     return auth.handler(new Request(LOGOUT, { method: 'POST', body: new URLSearchParams({ logout_token: token }) }));
   }
 
-  return { auth, send, signIn, session, logout };
+  return { auth, send, signIn, link, session, logout };
+}
+
+async function signOutOfKarsId(browser: string) {
+  const before = posted.length;
+  await server.signOut(browser);
+  await expect.poll(() => posted.length).toBe(before + 1);
+  return posted.at(-1)!;
+}
+
+function memoryStorage() {
+  const values = new Map<string, string>();
+  return {
+    get: async (key: string) => values.get(key) ?? null,
+    set: async (key: string, value: string) => void values.set(key, value),
+    delete: async (key: string) => void values.delete(key)
+  };
 }
 
 function cookiesOf(response: Response) {
   return response.headers
     .getSetCookie()
+    .filter((line) => !/max-age=0/i.test(line))
     .map((line) => line.split(';')[0])
     .join('; ');
 }
@@ -130,36 +155,126 @@ describe('old accounts', () => {
     const old = cookiesOf(await app.send('/sign-up/email', body));
     const before = await app.session(old);
 
-    const started = await app.send('/link-social', { provider: 'kars', callbackURL: '/' }, old);
-    const landed = await server.visit((await started.json()).url, wren.cookie);
-    const cookie = `${old}; ${cookiesOf(started)}`;
-    await app.auth.handler(new Request(landed, { headers: { cookie } }));
-
+    await app.link(old, wren.cookie);
     const signedIn = await app.session((await app.signIn(wren.cookie)).cookie);
     expect(signedIn?.user.id).toBe(before?.user.id);
   });
 });
 
-describe('logout from KARS ID', () => {
-  it('ends the session it started and leaves the others', async () => {
-    const app = await startApp({ newAccounts: 'instant' });
+describe.each<[string, () => BetterAuthOptions]>([
+  ['the database', () => ({})],
+  ['secondary storage', () => ({ secondaryStorage: memoryStorage() })],
+  [
+    'both',
+    () => ({
+      secondaryStorage: memoryStorage(),
+      session: { storeSessionInDatabase: true },
+      verification: { storeInDatabase: true }
+    })
+  ]
+])('logout from KARS ID with sessions in %s', (_, settings) => {
+  it('ends the sessions it started and leaves the others', async () => {
+    const app = await startApp({ newAccounts: 'instant' }, settings());
     const laptop = await server.signInAgain('wren');
     const phone = await server.signInAgain('wren');
     const onLaptop = (await app.signIn(laptop)).cookie;
+    const onLaptopAgain = (await app.signIn(laptop)).cookie;
     const onPhone = (await app.signIn(phone)).cookie;
+    expect(await app.session(onLaptop)).not.toBeNull();
 
-    await server.signOut(laptop);
-    await expect.poll(() => posted.length).toBe(1);
-    expect((await app.logout(posted[0]!)).status).toBe(200);
+    expect((await app.logout(await signOutOfKarsId(laptop))).status).toBe(200);
     expect(await app.session(onLaptop)).toBeNull();
+    expect(await app.session(onLaptopAgain)).toBeNull();
     expect(await app.session(onPhone)).not.toBeNull();
   });
 
-  it('refuses a token that KARS ID did not sign', async () => {
+  it('knows which of two connected KARS IDs signed in', async () => {
+    const app = await startApp({ newAccounts: 'instant' }, settings());
+    const other = `other-${crypto.randomUUID()}`;
+    await server.addPerson(other);
+    const [first, second] = [await server.signInAgain('wren'), await server.signInAgain(other)];
+    const onFirst = (await app.signIn(first)).cookie;
+    await app.link(onFirst, second);
+    const onSecond = (await app.signIn(second)).cookie;
+    expect((await app.session(onSecond))?.user.id).toBe((await app.session(onFirst))?.user.id);
+
+    expect((await app.logout(await signOutOfKarsId(second))).status).toBe(200);
+    expect(await app.session(onSecond)).toBeNull();
+    expect(await app.session(onFirst)).not.toBeNull();
+  });
+
+  it('finds the session among more than a hundred', async () => {
+    const app = await startApp({ newAccounts: 'instant' }, settings());
+    const browser = await server.signInAgain('wren');
+    const userId = (await app.session((await app.signIn(wren.cookie)).cookie))!.user.id;
+    const { internalAdapter } = await app.auth.$context;
+    for (let count = 0; count < 120; count += 1) await internalAdapter.createSession(userId);
+    const { cookie } = await app.signIn(browser);
+
+    expect((await app.logout(await signOutOfKarsId(browser))).status).toBe(200);
+    expect(await app.session(cookie)).toBeNull();
+  });
+});
+
+describe('a logout with no session', () => {
+  it('ends every session that KARS ID started, and no other', { timeout: 30_000 }, async () => {
+    const { publicKey, privateKey } = await generateKeyPair('EdDSA');
+    const extraKey = { ...(await exportJWK(publicKey)), kid: 'extra', alg: 'EdDSA' };
+    const otherFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const answer = await otherFetch(input, init);
+      if (!String(input).endsWith('/jwks')) return answer;
+      return Response.json({ keys: [...(await answer.json()).keys, extraKey] });
+    });
+    const app = await startApp({ newAccounts: 'instant', keepEmailSignUp: true });
+    const body = { name: 'old', email: 'old@example.com', password: 'a-long-test-password' };
+    const withPassword = cookiesOf(await app.send('/sign-up/email', body));
+    await app.link(withPassword, wren.cookie);
+    const cookies = [];
+    for (let count = 0; count < 105; count += 1) cookies.push((await app.signIn(wren.cookie)).cookie);
+
+    const token = await new SignJWT({ events: { 'http://schemas.openid.net/event/backchannel-logout': {} } })
+      .setProtectedHeader({ alg: 'EdDSA', kid: 'extra', typ: 'logout+jwt' })
+      .setIssuer(`${server.url}/api/auth`)
+      .setAudience(keys.clientId)
+      .setSubject(wren.id)
+      .setJti('one')
+      .setIssuedAt()
+      .setExpirationTime('2 minutes')
+      .sign(privateKey);
+    expect((await app.logout(token)).status).toBe(200);
+    vi.stubGlobal('fetch', otherFetch);
+
+    const left = await Promise.all(cookies.map((cookie) => app.session(cookie)));
+    expect(left.filter(Boolean)).toHaveLength(0);
+    expect(await app.session(withPassword)).not.toBeNull();
+  });
+});
+
+describe('a logout that cannot be checked', () => {
+  it('is refused when KARS ID did not sign it', async () => {
     const app = await startApp({ newAccounts: 'instant' });
     const { cookie } = await app.signIn(wren.cookie);
     expect((await app.logout('eyJhbGciOiJub25lIn0.e30.')).status).toBe(400);
     expect(await app.session(cookie)).not.toBeNull();
+  });
+
+  it('asks KARS ID to try again when its keys are out of reach', async () => {
+    const log = vi.fn();
+    const app = await startApp({ newAccounts: 'instant' }, { logger: { level: 'error', log } });
+    const browser = await server.signInAgain('wren');
+    const { cookie } = await app.signIn(browser);
+    const token = await signOutOfKarsId(browser);
+    const otherFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/jwks')) throw new TypeError('no network');
+      return otherFetch(input, init);
+    });
+    expect((await app.logout(token)).status).toBe(503);
+    expect(log).toHaveBeenCalledWith('error', expect.stringContaining('logout'), expect.any(TypeError));
+    vi.stubGlobal('fetch', otherFetch);
+    expect((await app.logout(token)).status).toBe(200);
+    expect(await app.session(cookie)).toBeNull();
   });
 });
 
@@ -170,7 +285,6 @@ describe('without keys', () => {
     expect((await app.send('/sign-up/email', body)).status).toBe(200);
     expect((await app.send('/sign-in/social', { provider: 'kars' })).status).toBe(404);
   });
-});
 
   it.each(['closed', 'ask'] as const)('leaves email sign-up to the app with %s', async (newAccounts) => {
     const app = await startApp({ clientId: '', clientSecret: '', newAccounts });
@@ -182,3 +296,4 @@ describe('without keys', () => {
     expect(() => karsId({ clientId: 'one', clientSecret: '' })).toThrow('KARS_ID_CLIENT_SECRET');
     expect(() => karsId({ clientId: '', clientSecret: 'one' })).toThrow('KARS_ID_CLIENT_ID');
   });
+});

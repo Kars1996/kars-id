@@ -1,11 +1,12 @@
-import { createKarsId, discoveryUrl } from '@kars/id';
-import type { BetterAuthPlugin } from 'better-auth';
-import { APIError, createAuthEndpoint, createAuthMiddleware } from 'better-auth/api';
+import { KarsIdError, createKarsId, discoveryUrl } from '@kars/id';
+import type { AuthContext, BetterAuthPlugin } from 'better-auth';
+import { APIError, createAuthEndpoint, createAuthMiddleware, getOAuthState } from 'better-auth/api';
 import { genericOAuth } from 'better-auth/plugins';
 import { decodeJwt } from 'jose';
 
+import { endSessions, rememberSession } from './sessions.ts';
+
 const PROVIDER = 'kars';
-const LONGEST_BROWSER_COOKIE_MS = 400 * 24 * 60 * 60 * 1000;
 
 export type KarsIdPluginOptions = {
   clientId?: string;
@@ -20,10 +21,6 @@ export function hasKarsId() {
   return Boolean(process.env.KARS_ID_CLIENT_ID && process.env.KARS_ID_CLIENT_SECRET);
 }
 
-function markPrefix(userId: string) {
-  return `kars-id:${userId}:`;
-}
-
 export function karsId({
   clientId = process.env.KARS_ID_CLIENT_ID,
   clientSecret = process.env.KARS_ID_CLIENT_SECRET,
@@ -36,6 +33,7 @@ export function karsId({
     throw new Error(`Set ${clientId ? 'KARS_ID_CLIENT_SECRET' : 'KARS_ID_CLIENT_ID'} too, or neither.`);
   }
 
+  const signedInAs = new WeakMap<object, Record<string, unknown>>();
   const provider = genericOAuth({
     config: [
       {
@@ -49,11 +47,27 @@ export function karsId({
         scopes: ['openid', 'profile', 'email'],
         disableImplicitSignUp: newAccounts === 'ask',
         disableSignUp: newAccounts === 'closed',
-        disableProviderLogout: true
+        disableProviderLogout: true,
+        async accountSubject({ tokens, profile }) {
+          const claims = tokens.idToken ? decodeJwt(tokens.idToken) : profile;
+          const signIn = await getOAuthState();
+          if (signIn) signedInAs.set(signIn, claims);
+          return claims.sub ?? '';
+        }
       }
     ]
   });
   const kars = createKarsId({ clientId, clientSecret, issuer, redirectUri: '' });
+
+  async function readLogout(token: string, { logger }: AuthContext) {
+    try {
+      return await kars.readLogout(token);
+    } catch (error) {
+      if (error instanceof KarsIdError) return null;
+      logger.error('Could not check a logout from KARS ID.', error);
+      throw new APIError('SERVICE_UNAVAILABLE', { message: 'Try again later.' });
+    }
+  }
 
   return {
     ...provider,
@@ -71,21 +85,14 @@ export function karsId({
         },
         async (ctx) => {
           const token = ctx.body?.logout_token;
-          const logout = typeof token === 'string' ? await kars.readLogout(token).catch(() => null) : null;
+          const logout = typeof token === 'string' ? await readLogout(token, ctx.context) : null;
           if (!logout?.userId) throw new APIError('BAD_REQUEST', { message: 'Not a logout.' });
 
-          const prefix = markPrefix(logout.userId);
-          const where = logout.sessionId
-            ? [{ field: 'identifier', value: prefix + logout.sessionId }]
-            : [{ field: 'identifier', value: prefix, operator: 'starts_with' as const }];
-          const marks = await ctx.context.adapter.findMany<{ value: string }>({
-            model: 'verification',
-            where
+          const account = await ctx.context.internalAdapter.findAccountByKey({
+            providerId: PROVIDER,
+            accountId: logout.userId
           });
-          if (marks.length > 0) {
-            await ctx.context.internalAdapter.deleteSessions(marks.map((mark) => mark.value));
-            await ctx.context.adapter.deleteMany({ model: 'verification', where });
-          }
+          if (account) await endSessions(ctx.context, account.userId, logout.userId, logout.sessionId);
           return ctx.json({ success: true }, { headers: { 'cache-control': 'no-store' } });
         }
       )
@@ -107,23 +114,11 @@ export function karsId({
         {
           matcher: ({ path, params }) => path === '/callback/:id' && params?.id === PROVIDER,
           handler: createAuthMiddleware(async (ctx) => {
+            const signIn = await getOAuthState();
+            const { sub, sid } = (signIn && signedInAs.get(signIn)) ?? {};
             const started = ctx.context.newSession;
-            if (!started) return;
-            const accounts = await ctx.context.internalAdapter.findAccounts(started.user.id);
-            const account = accounts.find(({ providerId }) => providerId === PROVIDER);
-            const { sid } = account?.idToken ? decodeJwt(account.idToken) : {};
-            if (!account || typeof sid !== 'string') return;
-            const now = new Date();
-            await ctx.context.adapter.create({
-              model: 'verification',
-              data: {
-                identifier: markPrefix(account.accountId) + sid,
-                value: started.session.token,
-                expiresAt: new Date(now.getTime() + LONGEST_BROWSER_COOKIE_MS),
-                createdAt: now,
-                updatedAt: now
-              }
-            });
+            if (!started || typeof sub !== 'string' || typeof sid !== 'string') return;
+            await rememberSession(ctx.context, started.session.token, { userId: sub, sessionId: sid });
           })
         }
       ]
