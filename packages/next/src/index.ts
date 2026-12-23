@@ -19,6 +19,7 @@ import {
   type KarsSession
 } from './cookies.ts';
 import { LockedError } from './errors.ts';
+import { checkNext } from './next-version.ts';
 import { noticePage, passwordPage } from './pages.ts';
 import { createTryLimit, isSame } from './password.ts';
 import { cleanPath, readRules, type KarsRule } from './rules.ts';
@@ -35,8 +36,6 @@ export type WithKarsIdOptions = {
   proxy?: (request: NextRequest) => Response | undefined | Promise<Response | undefined>;
 };
 
-// Older versions let a visitor skip the proxy with one header (CVE-2025-29927).
-const OLDEST_NEXT = [15, 2, 3];
 const OPEN_ATTEMPTS = 3;
 const LONGEST_RETURN = 1000;
 // Browsers drop a longer cookie without a word, and the sign-in would start over for ever.
@@ -44,14 +43,6 @@ const LONGEST_COOKIE = 4096;
 const KEEP_IN_BROWSER = 'private, max-age=31536000, immutable';
 
 const sessions = createSessions();
-
-function checkNext(version: string) {
-  const parts = version.split(/[.-]/).map(Number);
-  const different = OLDEST_NEXT.findIndex((part, index) => parts[index] !== part);
-  if (different !== -1 && !(parts[different]! > OLDEST_NEXT[different]!)) {
-    throw new Error(`@kars/id-next needs Next ${OLDEST_NEXT.join('.')} or later, not ${version}.`);
-  }
-}
 
 function isPageVisit({ method, headers }: NextRequest) {
   if (method !== 'GET' && method !== 'HEAD') return false;
