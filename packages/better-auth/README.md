@@ -14,11 +14,11 @@ export const auth = betterAuth({
 await authClient.signIn.social({ provider: 'kars', callbackURL: '/', errorCallbackURL: '/login' });
 ```
 
-Set `KARS_ID_CLIENT_ID` and `KARS_ID_CLIENT_SECRET`. Without them the plugin does nothing, and `hasKarsId()` returns `false` so you can hide the button.
+Set `KARS_ID_CLIENT_ID` and `KARS_ID_CLIENT_SECRET`. Without both, the plugin does nothing at all: **email sign-up is open or closed as the app sets it, whatever `newAccounts` says**. `hasKarsId()` then returns `false`, so you can hide the button. With only one of them the app doesn't start.
 
 ## New accounts
 
-New accounts come only from KARS ID: the plugin refuses `/sign-up/email`. Old accounts still sign in the way they did. If you have other social providers, set `disableSignUp: true` on each of them.
+With both settings, new accounts come only from KARS ID: the plugin refuses `/sign-up/email`. Old accounts still sign in the way they did. If you have other social providers, set `disableSignUp: true` on each of them.
 
 `newAccounts` sets what happens to someone who has no account in the app yet:
 
@@ -38,4 +38,4 @@ await authClient.linkSocial({ provider: 'kars', callbackURL: '/settings' });
 
 ## Signing out
 
-When someone signs out of KARS ID, it posts to `/api/auth/kars-id/logout` and the plugin ends the session that came from that sign-in. Their other devices stay signed in. Register that address with the app, or nothing is sent.
+When someone signs out of KARS ID, it posts to `/api/auth/kars-id/logout` and the plugin ends the session that came from that sign-in. Their other devices stay signed in. Register that address with the app, or nothing is sent. This works with `secondaryStorage` too.
