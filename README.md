@@ -5,8 +5,8 @@
 **Sign in to my side projects with one kars.bio account, and lock the pages that aren't ready behind a password or a team.**
 
 [![Node](https://img.shields.io/badge/Node-22%2B-5FA04E?logo=nodedotjs&logoColor=white)](https://nodejs.org)
-[![Next.js](https://img.shields.io/badge/Next.js-15.2.3%2B-000000?logo=nextdotjs&logoColor=white)](https://nextjs.org)
-[![Better Auth](https://img.shields.io/badge/Better%20Auth-1.7%2B-000000)](https://www.better-auth.com)
+[![Next.js](https://img.shields.io/badge/Next.js-15.5.28%2B%20or%2016.4.1%2B-000000?logo=nextdotjs&logoColor=white)](https://nextjs.org)
+[![Better Auth](https://img.shields.io/badge/Better%20Auth-1.7.8%2B-000000)](https://www.better-auth.com)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Status](https://img.shields.io/badge/status-early-orange)](#status)
 
@@ -87,8 +87,8 @@ The tests start a small KARS ID in memory and sign in to it for real, so they ne
 
 - **Signing in, and checking someone again**: `packages/id/src/index.ts`
 - **Logout messages from KARS ID**: `packages/id/src/logout.ts`
-- **Better Auth provider, new accounts and logout**: `packages/better-auth/src/index.ts`
-- **Page locks**: `packages/next/src/index.ts`, with the path rules in `rules.ts` and the password page in `pages.ts`
+- **Better Auth provider, new accounts and logout**: `packages/better-auth/src/index.ts`, with the sessions a logout ends in `sessions.ts`
+- **Page locks**: `packages/next/src/index.ts`, with the path rules in `rules.ts`, the repeated access check in `sessions.ts` and the password page in `pages.ts`
 - **Email**: `packages/mail/src/index.ts`
 - **The KARS ID used by tests**: `packages/test-server/src/index.ts`
 
@@ -98,7 +98,7 @@ The tests start a small KARS ID in memory and sign in to it for real, so they ne
 
 1. Raise the version in the four `package.json` files. They share one version.
 2. Merge to `main`, then push a tag with that version, such as `v0.1.0`.
-3. The `release` workflow runs the checks and attaches the four files to a GitHub release.
+3. The `release` workflow refuses a tag that isn't on `main`, runs the checks and attaches the four files to a GitHub release.
 
 ## Status
 
