@@ -1,0 +1,45 @@
+{
+  "name": "@kars/id-better-auth",
+  "version": "0.1.0",
+  "description": "Sign in with KARS ID for Better Auth",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Kars1996/kars-id.git",
+    "directory": "packages/better-auth"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "default": "./dist/index.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "jose": "^6.3.1",
+    "openid-client": "^6.9.1"
+  },
+  "devDependencies": {
+    "@kars/id": "workspace:*",
+    "@kars/test-server": "workspace:*",
+    "better-auth": "^1.7.31"
+  },
+  "peerDependencies": {
+    "better-auth": ">=1.7.0"
+  }
+}
