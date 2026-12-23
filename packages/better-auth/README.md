@@ -1,0 +1,41 @@
+# @kars/id-better-auth
+
+Adds [KARS ID](../../README.md) to [Better Auth](https://www.better-auth.com) as the provider `kars`. It needs no new tables.
+
+```ts
+import { karsId } from '@kars/id-better-auth';
+
+export const auth = betterAuth({
+  plugins: [karsId()]
+});
+```
+
+```ts
+await authClient.signIn.social({ provider: 'kars', callbackURL: '/', errorCallbackURL: '/login' });
+```
+
+Set `KARS_ID_CLIENT_ID` and `KARS_ID_CLIENT_SECRET`. Without them the plugin does nothing, and `hasKarsId()` returns `false` so you can hide the button.
+
+## New accounts
+
+New accounts come only from KARS ID: the plugin refuses `/sign-up/email`. Old accounts still sign in the way they did. If you have other social providers, set `disableSignUp: true` on each of them.
+
+`newAccounts` sets what happens to someone who has no account in the app yet:
+
+- `'ask'` (the default) sends them to `errorCallbackURL` with `error=signup_disabled`. Ask whether they have an old account. If they don't, sign in again with `requestSignUp: true`
+- `'instant'` makes the account at once
+- `'closed'` lets nobody new in
+
+`keepEmailSignUp: true` leaves the email sign-up open.
+
+## Connecting an old account
+
+Do it while the person is signed in to the old account. Their data stays where it is, and the emails may differ:
+
+```ts
+await authClient.linkSocial({ provider: 'kars', callbackURL: '/settings' });
+```
+
+## Signing out
+
+When someone signs out of KARS ID, it posts to `/api/auth/kars-id/logout` and the plugin ends the session that came from that sign-in. Their other devices stay signed in. Register that address with the app, or nothing is sent.
