@@ -1,4 +1,4 @@
-import { KarsIdError, createKarsId, type KarsId, type KarsUser } from '@kars/id';
+import { KarsIdError, type KarsUser } from '@kars/id';
 import { cookies } from 'next/headers.js';
 import nextPackage from 'next/package.json' with { type: 'json' };
 import { NextResponse, type NextRequest } from 'next/server.js';
@@ -21,6 +21,8 @@ import { LockedError } from './errors.ts';
 import { noticePage, passwordPage } from './pages.ts';
 import { createTryLimit, isSame } from './password.ts';
 import { cleanPath, readRules, type KarsRule } from './rules.ts';
+import { createSessions } from './sessions.ts';
+import { ACCESS_ENV, PASSWORD_ENV, ROUTES, missing } from './settings.ts';
 
 export type { KarsUser } from '@kars/id';
 export type { KarsRule } from './rules.ts';
@@ -32,13 +34,10 @@ export type WithKarsIdOptions = {
   proxy?: (request: NextRequest) => Response | undefined | Promise<Response | undefined>;
 };
 
-const ROUTES = '/kars-id';
-const CHECK_EVERY_MS = 5 * 60 * 1000;
 // Older versions let a visitor skip the proxy with one header (CVE-2025-29927).
 const OLDEST_NEXT = [15, 2, 3];
 
-const ACCESS_ENV = ['KARS_ID_CLIENT_ID', 'KARS_ID_CLIENT_SECRET', 'KARS_ID_APP_URL', 'KARS_ID_COOKIE_SECRET'];
-const PASSWORD_ENV = ['KARS_ID_PAGE_PASSWORD', 'KARS_ID_COOKIE_SECRET'];
+const sessions = createSessions();
 
 function checkNext(version: string) {
   const parts = version.split(/[.-]/).map(Number);
@@ -46,10 +45,6 @@ function checkNext(version: string) {
   if (different !== -1 && !(parts[different]! > OLDEST_NEXT[different]!)) {
     throw new Error(`@kars/id-next needs Next ${OLDEST_NEXT.join('.')} or later, not ${version}.`);
   }
-}
-
-function missing(names: string[]) {
-  return names.filter((name) => (name === 'KARS_ID_COOKIE_SECRET' ? !cookieSecret() : !process.env[name]));
 }
 
 function isPageVisit({ method, headers }: NextRequest) {
@@ -82,17 +77,8 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
   checkNext(nextPackage.version);
   const findRule = readRules(open, rules);
   const takeTry = createTryLimit();
+  const { connect, recheck } = createSessions();
   const warned = new Set<string>();
-  let kars: KarsId | undefined;
-
-  function connect() {
-    kars ??= createKarsId({
-      clientId: process.env.KARS_ID_CLIENT_ID!,
-      clientSecret: process.env.KARS_ID_CLIENT_SECRET!,
-      redirectUri: `${process.env.KARS_ID_APP_URL!.replace(/\/$/, '')}${ROUTES}/callback`
-    });
-    return kars;
-  }
 
   function refuseWithout(names: string[]) {
     const gaps = missing(names).join(', ');
@@ -227,18 +213,6 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
     return passwordPage({ action: linkTo(request, '/unlock'), returnTo });
   }
 
-  async function recheck(session: KarsSession) {
-    if (Date.now() - session.checkedAt < CHECK_EVERY_MS) return session;
-    try {
-      const user = await connect().getUser(session.accessToken, session.user.id);
-      return user && { ...session, user, checkedAt: Date.now() };
-    } catch (error) {
-      // KARS ID is down. The session still ends with its access token, within the hour.
-      console.warn('[kars-id] Could not check a session.', error);
-      return session;
-    }
-  }
-
   async function checkPerson(request: NextRequest, team: string | null) {
     const refused = refuseWithout(ACCESS_ENV);
     if (refused) return refused;
@@ -274,9 +248,9 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
 export async function getKarsUser(): Promise<KarsUser | null> {
   // Read the cookies first. A build has no secret, and Next must not save the page as signed out.
   const token = (await cookies()).get(cookieNames.session)?.value;
-  const secret = cookieSecret();
-  if (!secret) return null;
-  const session = await openSession(token, secret);
+  if (missing(ACCESS_ENV).length > 0) return null;
+  const saved = await openSession(token, cookieSecret()!);
+  const session = saved && (await sessions.recheck(saved));
   return session?.user ?? null;
 }
 

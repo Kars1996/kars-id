@@ -1,8 +1,11 @@
 import { NextRequest } from 'next/server.js';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { withKarsId, type WithKarsIdOptions } from '../src/index.ts';
+import { getKarsUser, requireKarsUser, withKarsId, type WithKarsIdOptions } from '../src/index.ts';
 import { startKarsId, type TestKarsId } from '@kars/test-server';
+
+const jarOfAction = vi.hoisted(() => ({ get: (_: string): { value: string } | undefined => undefined }));
+vi.mock('next/headers.js', () => ({ cookies: async () => jarOfAction }));
 
 const SITE = 'http://localhost:9999';
 const MINUTE = 60_000;
@@ -31,6 +34,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
 });
 
 type Visit = { method?: string; headers?: Record<string, string>; body?: BodyInit };
@@ -223,7 +227,33 @@ describe('access with KARS ID', () => {
     expect(isThrough(await browser.visit('/'))).toBe(true);
     vi.setSystemTime(Date.now() + 60 * MINUTE);
     expect(isThrough(await browser.visit('/'))).toBe(false);
-    vi.unstubAllGlobals();
+  });
+
+  it('waits a minute before it asks a KARS ID that is down again', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const lena = await server.addPerson('lena');
+    const browser = openBrowser();
+    await browser.signIn('/', lena.cookie);
+    const down = vi.fn(async () => Promise.reject(new TypeError('no network')));
+    vi.stubGlobal('fetch', down);
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 6 * MINUTE });
+    for (let visit = 0; visit < 3; visit += 1) expect(isThrough(await browser.visit('/'))).toBe(true);
+    expect(down).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(Date.now() + MINUTE);
+    await browser.visit('/');
+    expect(down).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks once for requests that arrive together', async () => {
+    const pim = await server.addPerson('pim');
+    const browser = openBrowser();
+    await browser.signIn('/', pim.cookie);
+    const asked = vi.fn(globalThis.fetch);
+    vi.stubGlobal('fetch', asked);
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 6 * MINUTE });
+    const answers = await Promise.all(Array.from({ length: 10 }, () => browser.visit('/')));
+    expect(answers.every(isThrough)).toBe(true);
+    expect(asked).toHaveBeenCalledTimes(1);
   });
 
   it('says when KARS ID turned someone away', async () => {
@@ -248,6 +278,51 @@ describe('access with KARS ID', () => {
     await browser.signIn('/', ren.cookie);
     await browser.visit('/kars-id/sign-out', { method: 'POST' });
     expect(isThrough(await browser.visit('/'))).toBe(false);
+  });
+});
+
+describe('a server action on an open page', () => {
+  async function signInFor(name: string) {
+    const person = await server.addPerson(name);
+    server.teams.set(person.email, ['core']);
+    const browser = openBrowser();
+    await browser.signIn('/', person.cookie);
+    jarOfAction.get = (cookie) => ({ value: browser.jar.get(cookie)! });
+    return person;
+  }
+
+  it('turns away someone who lost access or their team', async () => {
+    const vera = await signInFor('vera');
+    expect(await requireKarsUser({ team: 'core' })).toMatchObject({ name: 'vera' });
+    server.teams.set(vera.email, []);
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 6 * MINUTE });
+    await expect(requireKarsUser({ team: 'core' })).rejects.toMatchObject({ code: 'wrong_team' });
+    server.turnedAway.add(vera.email);
+    vi.setSystemTime(Date.now() + 6 * MINUTE);
+    await expect(requireKarsUser()).rejects.toMatchObject({ code: 'signed_out' });
+  });
+
+  it('asks KARS ID once in five minutes, not on every call', async () => {
+    await signInFor('otto');
+    const asked = vi.fn(globalThis.fetch);
+    vi.stubGlobal('fetch', asked);
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 6 * MINUTE });
+    await getKarsUser();
+    const first = asked.mock.calls.length;
+    expect(first).toBeGreaterThan(0);
+    await Promise.all([getKarsUser(), getKarsUser(), requireKarsUser()]);
+    expect(asked).toHaveBeenCalledTimes(first);
+  });
+
+  it('keeps the newest answer while KARS ID is down', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const iris = await signInFor('iris');
+    server.teams.set(iris.email, ['other']);
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 6 * MINUTE });
+    await getKarsUser();
+    vi.stubGlobal('fetch', async () => Promise.reject(new TypeError('no network')));
+    vi.setSystemTime(Date.now() + 6 * MINUTE);
+    expect((await getKarsUser())?.teams).toEqual(['other']);
   });
 });
 
