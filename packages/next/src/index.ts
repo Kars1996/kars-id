@@ -266,8 +266,8 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
     if (path.startsWith(`${ROUTES}/`)) return handleRoute(request, path);
     const rule = findRule(path);
     if (!rule) return pass(request);
-    if ('password' in rule) return checkPassword(request);
-    return checkPerson(request, 'team' in rule ? rule.team : null);
+    if (rule.password) return checkPassword(request);
+    return checkPerson(request, rule.team ?? null);
   };
 }
 

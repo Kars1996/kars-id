@@ -247,9 +247,41 @@ describe('the rules', () => {
     expect(isThrough(await browser.visit('/administrators'))).toBe(true);
   });
 
-  it('refuse a pattern that would lock nothing', () => {
-    expect(() => withKarsId({ rules: { admin: { access: true } } })).toThrow('/page');
-    expect(() => withKarsId({ rules: { '/a/*/b': { access: true } } })).toThrow('/page');
+  it.each([
+    'admin',
+    '',
+    '/a/*/b',
+    '/admin/',
+    '/admin/*/',
+    '/admin//*',
+    '//admin',
+    '/admin/:path',
+    '/admin/[id]',
+    '/(admin)/*',
+    '/caf%C3%A9/*',
+    '/admin?x',
+    '/admin#x',
+    '/admin/./users',
+    '/admin/../users',
+    '\\admin'
+  ])('refuse the pattern "%s", which matches nothing', (pattern) => {
+    expect(() => withKarsId({ rules: { [pattern]: { access: true } } })).toThrow('/page');
+    expect(() => withKarsId({ public: [pattern] })).toThrow('/page');
+  });
+
+  it('match any case and any alphabet', async () => {
+    const browser = openBrowser({ rules: { '/Admin/*': { password: true }, '/café/*': { password: true } } });
+    expect((await browser.visit('/admin/users')).status).toBe(401);
+    expect((await browser.visit('/caf%C3%A9/menu')).status).toBe(401);
+  });
+
+  it('refuse a rule that asks for more or less than one thing', () => {
+    // @ts-expect-error A rule takes one key.
+    expect(() => withKarsId({ rules: { '/*': { team: 'core', password: true } } })).toThrow('one of');
+    // @ts-expect-error A rule takes one key.
+    expect(() => withKarsId({ rules: { '/*': { access: true, team: 'core' } } })).toThrow('one of');
+    // @ts-expect-error A rule takes one key.
+    expect(() => withKarsId({ rules: { '/*': {} } })).toThrow('one of');
   });
 
   it('refuse an address that hides its path', async () => {
