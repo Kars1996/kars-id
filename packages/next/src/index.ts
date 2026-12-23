@@ -100,6 +100,12 @@ function keepPrivate(response: Response, path: string) {
   return copy;
 }
 
+async function hasPassword(cookie: { value: string } | undefined) {
+  const secret = cookieSecret();
+  const password = process.env.KARS_ID_PAGE_PASSWORD;
+  return Boolean(secret && password && (await isUnlocked(cookie?.value, password, secret)));
+}
+
 export function withKarsId({ public: open = [], rules = { '/*': { access: true } }, proxy }: WithKarsIdOptions = {}) {
   checkNext(nextPackage.version);
   const findRule = readRules(open, rules);
@@ -151,10 +157,10 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
     try {
       const { url, attempt } = await connect().start();
       const saved = await sealAttempt({ ...attempt, returnTo }, cookieSecret()!);
-      const open = request.cookies.getAll().filter(({ name }) => name.startsWith(cookieNames.attempts));
+      const attempts = request.cookies.getAll().filter(({ name }) => name.startsWith(cookieNames.attempts));
       return addCookies(NextResponse.redirect(url, 303), [
         // Browsers send the oldest cookie first.
-        ...open.slice(0, 1 - OPEN_ATTEMPTS).map(({ name }) => cookieLine(name, '', 0)),
+        ...attempts.slice(0, 1 - OPEN_ATTEMPTS).map(({ name }) => cookieLine(name, '', 0)),
         cookieLine(await attemptCookie(attempt.state), saved, ATTEMPT_LIFETIME_S)
       ]);
     } catch (error) {
@@ -252,10 +258,7 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
   async function checkPassword(request: NextRequest) {
     const refused = refuseWithout(PASSWORD_ENV);
     if (refused) return refused;
-    const token = request.cookies.get(cookieNames.unlocked)?.value;
-    if (await isUnlocked(token, process.env.KARS_ID_PAGE_PASSWORD!, cookieSecret()!)) {
-      return pass(request);
-    }
+    if (await hasPassword(request.cookies.get(cookieNames.unlocked))) return pass(request);
     if (!isPageVisit(request)) return Response.json({ error: 'Locked.' }, { status: 401 });
     return passwordPage({ action: linkTo(request, '/unlock'), returnTo: currentPage(request) });
   }
@@ -313,10 +316,7 @@ export async function requireKarsUser({ team }: { team?: string } = {}): Promise
 }
 
 export async function requirePagePassword(): Promise<void> {
-  const secret = cookieSecret();
-  const password = process.env.KARS_ID_PAGE_PASSWORD;
-  const token = (await cookies()).get(cookieNames.unlocked)?.value;
-  if (!secret || !password || !(await isUnlocked(token, password, secret))) {
+  if (!(await hasPassword((await cookies()).get(cookieNames.unlocked)))) {
     throw new LockedError('locked', 'Enter the page password first.');
   }
 }
