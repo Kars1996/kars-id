@@ -129,7 +129,10 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
     // Two slashes at the front would name another site.
     const path = to.replace(/^[/\\]+/, '/');
     const url = URL.canParse(path, origin) ? new URL(path, origin) : null;
-    if (url?.origin !== origin || url.pathname.startsWith(linkTo(request, '/'))) return home;
+    if (url?.origin !== origin) return home;
+    const page = request.nextUrl.clone();
+    page.href = url.href;
+    if (cleanPath(page.pathname)?.startsWith(`${ROUTES}/`)) return home;
     const back = url.pathname.replace(/^\/+/, '/') + url.search;
     return back.length > LONGEST_RETURN ? home : back;
   }

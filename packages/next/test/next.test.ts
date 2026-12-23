@@ -459,6 +459,18 @@ describe('access with KARS ID', () => {
     const answer = await browser.visit(`/kars-id/callback?error=server_error&state=${state}&iss=${issuer}`);
     expect(answer.status).toBe(502);
   });
+
+  it.each(['/kars-id/sign-in', '/KARS-ID/sign-in', '/%6bars-id/sign-in', '/nl/kars-id/sign-in'])(
+    'does not return to its own page %s',
+    async (to) => {
+      const kira = await server.addPerson(`from-${crypto.randomUUID()}`);
+      const browser = openBrowser({}, translated);
+      const started = await browser.visit(`/docs/kars-id/sign-in?to=${encodeURIComponent(`/docs${to}`)}`);
+      const { search } = await server.visit(started.headers.get('location')!, kira.cookie);
+      const back = await browser.visit(`/docs/kars-id/callback${search}`);
+      expect(back.headers.get('location')).toBe(`${SITE}/docs`);
+    }
+  );
 });
 
 describe('a server action on an open page', () => {
