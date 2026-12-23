@@ -423,6 +423,14 @@ describe('access with KARS ID', () => {
     expect(isThrough(await browser.visit('/'))).toBe(false);
   });
 
+  it('refuses the session of another app with the same cookie secret', async () => {
+    const lise = await server.addPerson('lise');
+    const browser = openBrowser();
+    await browser.signIn('/', lise.cookie);
+    vi.stubEnv('KARS_ID_CLIENT_ID', 'another-app');
+    expect(isThrough(await browser.visit('/', { headers: { 'sec-fetch-dest': 'empty' } }))).toBe(false);
+  });
+
   it('does not blame the visitor when KARS ID has a problem', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const browser = openBrowser();

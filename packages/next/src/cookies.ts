@@ -66,20 +66,25 @@ async function unseal<T>(purpose: string, token: string | undefined, secret: str
   }
 }
 
+// Two apps may share a cookie secret. A sign-in to one must not open the other.
+function forThisApp(purpose: string) {
+  return JSON.stringify([purpose, process.env.KARS_ID_CLIENT_ID]);
+}
+
 export function sealSession(session: KarsSession, secret: string) {
-  return seal('session', session, secret, (session.expiresAt - Date.now()) / 1000);
+  return seal(forThisApp('session'), session, secret, (session.expiresAt - Date.now()) / 1000);
 }
 
 export function openSession(token: string | undefined, secret: string) {
-  return unseal<KarsSession>('session', token, secret);
+  return unseal<KarsSession>(forThisApp('session'), token, secret);
 }
 
 export function sealAttempt(attempt: SavedAttempt, secret: string) {
-  return seal('attempt', attempt, secret, ATTEMPT_LIFETIME_S);
+  return seal(forThisApp('attempt'), attempt, secret, ATTEMPT_LIFETIME_S);
 }
 
 export function openAttempt(token: string | undefined, secret: string) {
-  return unseal<SavedAttempt>('attempt', token, secret);
+  return unseal<SavedAttempt>(forThisApp('attempt'), token, secret);
 }
 
 // The password is part of the key. A new password then locks everyone out again.
