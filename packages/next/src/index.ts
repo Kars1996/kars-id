@@ -103,7 +103,7 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
   checkNext(nextPackage.version);
   const findRule = readRules(open, rules);
   const takeTry = createTryLimit();
-  const { connect, recheck } = getSessions();
+  const { connect, recheck, end } = getSessions();
   const warned = new Set<string>();
 
   function refuseWithout(names: string[]) {
@@ -220,6 +220,8 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
       return refuseWithout(PASSWORD_ENV) ?? unlock(request);
     }
     if (path === `${ROUTES}/sign-out` && request.method === 'POST') {
+      const session = await openSession(request.cookies.get(cookieNames.session)?.value, cookieSecret() ?? '');
+      if (session) end(session);
       const page = noticePage({
         title: 'You’re signed out',
         status: 200,

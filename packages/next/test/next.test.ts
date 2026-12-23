@@ -267,6 +267,23 @@ describe('access with KARS ID', () => {
     expect(down).toHaveBeenCalledTimes(2);
   });
 
+  it('still checks others when KARS ID stumbles over one person', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const [ada, bo] = [await server.addPerson('ada'), await server.addPerson('bo')];
+    const [one, other] = [openBrowser(), openBrowser()];
+    await one.signIn('/', ada.cookie);
+    await other.signIn('/', bo.cookie);
+    const realFetch = globalThis.fetch;
+    const broken = vi.fn(async () => new Response(null, { status: 500 }));
+    vi.stubGlobal('fetch', broken);
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 6 * MINUTE });
+    for (let visit = 0; visit < 3; visit += 1) expect(isThrough(await one.visit('/'))).toBe(true);
+    expect(broken).toHaveBeenCalledOnce();
+    vi.stubGlobal('fetch', realFetch);
+    server.turnedAway.add(bo.email);
+    expect(isThrough(await other.visit('/'))).toBe(false);
+  });
+
   it('asks once for requests that arrive together', async () => {
     const pim = await server.addPerson('pim');
     const browser = openBrowser();
@@ -372,12 +389,48 @@ describe('access with KARS ID', () => {
     expect([...browser.jar.keys()]).toEqual([...names].slice(-3));
   });
 
-  it('signs out', async () => {
+  it('signs out, and refuses a copy of the cookie', async () => {
     const ren = await server.addPerson('ren');
     const browser = openBrowser();
     await browser.signIn('/', ren.cookie);
+    const copy = browser.jar.get('kars-id-session')!;
     await browser.visit('/kars-id/sign-out', { method: 'POST' });
     expect(isThrough(await browser.visit('/'))).toBe(false);
+    browser.jar.set('kars-id-session', copy);
+    expect(isThrough(await browser.visit('/'))).toBe(false);
+  });
+
+  it('stays signed out when a check was still running', async () => {
+    const rolf = await server.addPerson('rolf');
+    const browser = openBrowser();
+    await browser.signIn('/', rolf.cookie);
+    const copy = browser.jar.get('kars-id-session')!;
+    const realFetch = globalThis.fetch;
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      await gate;
+      return realFetch(input, init);
+    });
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 6 * MINUTE });
+    const checking = browser.visit('/');
+    await browser.visit('/kars-id/sign-out', { method: 'POST' });
+    release();
+    expect(isThrough(await checking)).toBe(false);
+    browser.jar.set('kars-id-session', copy);
+    expect(isThrough(await browser.visit('/'))).toBe(false);
+  });
+
+  it('does not blame the visitor when KARS ID has a problem', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const browser = openBrowser();
+    const locked = await browser.visit('/');
+    const state = new URL(locked.headers.get('location')!).searchParams.get('state');
+    const issuer = encodeURIComponent(`${server.url}/api/auth`);
+    const answer = await browser.visit(`/kars-id/callback?error=server_error&state=${state}&iss=${issuer}`);
+    expect(answer.status).toBe(502);
   });
 });
 

@@ -1,4 +1,4 @@
-import { createKarsId, type KarsId } from '@kars/id';
+import { KarsIdError, createKarsId, type KarsId } from '@kars/id';
 
 import type { KarsSession } from './cookies.ts';
 import { ROUTES } from './settings.ts';
@@ -6,11 +6,13 @@ import { ROUTES } from './settings.ts';
 const CHECK_EVERY_MS = 5 * 60 * 1000;
 const PAUSE_MS = 60 * 1000;
 
+type Answer = { session: KarsSession | null; expiresAt: number; askAgainAt?: number };
+
 function createSessions() {
   let kars: KarsId | undefined;
   let pausedUntil = 0;
   const running = new Map<string, Promise<KarsSession | null>>();
-  const answers = new Map<string, { session: KarsSession | null; expiresAt: number }>();
+  const answers = new Map<string, Answer>();
 
   function connect() {
     kars ??= createKarsId({
@@ -21,41 +23,53 @@ function createSessions() {
     return kars;
   }
 
+  function isOver(token: string) {
+    return answers.get(token)?.session === null;
+  }
+
   function newest(saved: KarsSession) {
+    if (isOver(saved.accessToken)) return null;
     const known = answers.get(saved.accessToken)?.session;
-    if (known === null) return null;
     return known && known.checkedAt > saved.checkedAt ? known : saved;
   }
 
-  function remember(token: string, session: KarsSession | null, expiresAt: number) {
-    for (const [other, answer] of answers) if (answer.expiresAt < Date.now()) answers.delete(other);
-    answers.set(token, { session, expiresAt });
+  function remember(token: string, answer: Answer) {
+    for (const [other, { expiresAt }] of answers) if (expiresAt < Date.now()) answers.delete(other);
+    if (!isOver(token)) answers.set(token, answer);
+  }
+
+  function end({ accessToken, expiresAt }: KarsSession) {
+    remember(accessToken, { session: null, expiresAt });
   }
 
   async function ask(session: KarsSession) {
+    const { accessToken, expiresAt } = session;
     try {
-      const user = await connect().getUser(session.accessToken, session.user.id);
+      const user = await connect().getUser(accessToken, session.user.id);
       const checked = user && { ...session, user, checkedAt: Date.now() };
-      remember(session.accessToken, checked, session.expiresAt);
+      remember(accessToken, { session: checked, expiresAt });
       return checked;
     } catch (error) {
-      // KARS ID is down. The session still ends with its access token, within the hour.
       console.warn('[kars-id] Could not check a session.', error);
-      pausedUntil = Date.now() + PAUSE_MS;
+      const askAgainAt = Date.now() + PAUSE_MS;
+      if (error instanceof KarsIdError && error.code === 'unreachable') pausedUntil = askAgainAt;
+      else remember(accessToken, { session, expiresAt, askAgainAt });
       return session;
     }
   }
 
   async function recheck(saved: KarsSession) {
     const session = newest(saved);
-    if (!session || Date.now() - session.checkedAt < CHECK_EVERY_MS || Date.now() < pausedUntil) return session;
-    const token = session.accessToken;
+    const token = saved.accessToken;
+    const askAgainAt = Math.max(pausedUntil, answers.get(token)?.askAgainAt ?? 0);
+    if (!session || Date.now() - session.checkedAt < CHECK_EVERY_MS || Date.now() < askAgainAt) return session;
     const check = running.get(token) ?? ask(session).finally(() => running.delete(token));
     running.set(token, check);
-    return check;
+    const checked = await check;
+    return isOver(token) ? null : checked;
   }
 
-  return { connect, recheck };
+  return { connect, recheck, end };
 }
 
 const SHARED = Symbol.for('@kars/id-next');
