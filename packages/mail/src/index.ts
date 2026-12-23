@@ -1,0 +1,63 @@
+import { randomUUID } from 'node:crypto';
+
+export type Mail = {
+  to: string | string[];
+  subject: string;
+  text: string;
+  html?: string;
+  replyTo?: string;
+  idempotencyKey?: string;
+};
+
+export class MailError extends Error {
+  override name = 'MailError';
+
+  constructor(
+    readonly status: number | null,
+    message: string,
+    options?: ErrorOptions
+  ) {
+    super(message, options);
+  }
+}
+
+const TIMEOUT_MS = 10_000;
+const TRIES = 2;
+
+async function post(url: string, key: string, body: string) {
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+      body,
+      redirect: 'error',
+      signal: AbortSignal.timeout(TIMEOUT_MS)
+    });
+    if (response.ok) return null;
+    const answer: unknown = await response.json().catch(() => null);
+    const reason = answer && typeof answer === 'object' && 'error' in answer ? `: ${String(answer.error)}` : '';
+    return new MailError(response.status, `The mail server refused the email (${response.status})${reason}`);
+  } catch (error) {
+    return new MailError(null, 'The mail server did not answer.', { cause: error });
+  }
+}
+
+export async function sendMail({ idempotencyKey = randomUUID(), ...mail }: Mail): Promise<void> {
+  const url = process.env.KARS_MAIL_URL;
+  const key = process.env.KARS_MAIL_KEY;
+  if (!url || !key) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new MailError(null, 'Set KARS_MAIL_URL and KARS_MAIL_KEY to send email.');
+    }
+    console.info(`[mail] To: ${mail.to}\n[mail] Subject: ${mail.subject}\n${mail.text}`);
+    return;
+  }
+
+  const body = JSON.stringify({ ...mail, to: [mail.to].flat(), idempotencyKey });
+  for (let attempt = 1; ; attempt += 1) {
+    const problem = await post(url, key, body);
+    if (!problem) return;
+    const mayPass = problem.status === null || problem.status >= 500;
+    if (!mayPass || attempt === TRIES) throw problem;
+  }
+}
