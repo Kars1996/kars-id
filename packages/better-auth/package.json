@@ -40,6 +40,6 @@
     "better-auth": "^1.7.31"
   },
   "peerDependencies": {
-    "better-auth": ">=1.7.0"
+    "better-auth": ">=1.7.8 <1.8.0"
   }
 }
