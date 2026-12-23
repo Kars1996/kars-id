@@ -4,7 +4,7 @@ import { APIError, createAuthEndpoint, createAuthMiddleware, getOAuthState } fro
 import { genericOAuth } from 'better-auth/plugins';
 import { decodeJwt } from 'jose';
 
-import { endSessions, rememberSession } from './sessions.ts';
+import { endSessions, extendMark, rememberLogout, rememberSession } from './sessions.ts';
 
 const PROVIDER = 'kars';
 
@@ -74,7 +74,13 @@ export function karsId({
     id: 'kars-id',
     async init(ctx) {
       const { context } = await provider.init(ctx);
-      return { context, options: { account: { accountLinking: { allowDifferentEmails: true } } } };
+      return {
+        context,
+        options: {
+          account: { accountLinking: { allowDifferentEmails: true } },
+          databaseHooks: { session: { update: { after: (session) => extendMark(ctx, session) } } }
+        }
+      };
     },
     endpoints: {
       karsIdLogout: createAuthEndpoint(
@@ -88,11 +94,13 @@ export function karsId({
           const logout = typeof token === 'string' ? await readLogout(token, ctx.context) : null;
           if (!logout?.userId) throw new APIError('BAD_REQUEST', { message: 'Not a logout.' });
 
+          const { userId, sessionId } = logout;
+          if (sessionId) await rememberLogout(ctx.context, { userId, sessionId });
           const account = await ctx.context.internalAdapter.findAccountByKey({
             providerId: PROVIDER,
-            accountId: logout.userId
+            accountId: userId
           });
-          if (account) await endSessions(ctx.context, account.userId, logout.userId, logout.sessionId);
+          if (account) await endSessions(ctx.context, account.userId, userId, sessionId);
           return ctx.json({ success: true }, { headers: { 'cache-control': 'no-store' } });
         }
       )
@@ -118,7 +126,7 @@ export function karsId({
             const { sub, sid } = (signIn && signedInAs.get(signIn)) ?? {};
             const started = ctx.context.newSession;
             if (!started || typeof sub !== 'string' || typeof sid !== 'string') return;
-            await rememberSession(ctx.context, started.session.token, { userId: sub, sessionId: sid });
+            await rememberSession(ctx.context, started.session, { userId: sub, sessionId: sid });
           })
         }
       ]

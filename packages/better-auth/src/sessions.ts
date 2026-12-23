@@ -1,11 +1,16 @@
 import type { AuthContext } from 'better-auth';
 
-const LONGEST_BROWSER_COOKIE_MS = 400 * 24 * 60 * 60 * 1000;
+const SLOWEST_SIGN_IN_MS = 10 * 60 * 1000;
 
 type KarsSignIn = { userId: string; sessionId: string };
+type AppSession = { token: string; expiresAt: Date };
 
 function markOf(token: string) {
   return `kars-id:${token}`;
+}
+
+function logoutOf({ userId, sessionId }: KarsSignIn) {
+  return `kars-id-ended:${userId}:${sessionId}`;
 }
 
 async function listTokens({ adapter, internalAdapter, options }: AuthContext, userId: string) {
@@ -18,11 +23,32 @@ async function listTokens({ adapter, internalAdapter, options }: AuthContext, us
   return (await adapter.findMany<{ token: string }>({ model: 'session', where, limit })).map(({ token }) => token);
 }
 
-export async function rememberSession({ internalAdapter }: AuthContext, token: string, signIn: KarsSignIn) {
+async function end({ internalAdapter }: AuthContext, tokens: string[]) {
+  if (tokens.length === 0) return;
+  await internalAdapter.deleteSessions(tokens);
+  for (const token of tokens) await internalAdapter.deleteVerificationByIdentifier(markOf(token));
+}
+
+export async function rememberSession(context: AuthContext, { token, expiresAt }: AppSession, signIn: KarsSignIn) {
+  const { internalAdapter } = context;
   await internalAdapter.createVerificationValue({
     identifier: markOf(token),
     value: JSON.stringify(signIn),
-    expiresAt: new Date(Date.now() + LONGEST_BROWSER_COOKIE_MS)
+    expiresAt
+  });
+  if (await internalAdapter.findVerificationValue(logoutOf(signIn))) await end(context, [token]);
+}
+
+export async function extendMark({ internalAdapter }: AuthContext, { token, expiresAt }: AppSession) {
+  await internalAdapter.updateVerificationByIdentifier(markOf(token), { expiresAt });
+}
+
+/** A logout can arrive before its session has a mark. The sign-in then finds this and ends the session itself. */
+export async function rememberLogout({ internalAdapter }: AuthContext, signIn: KarsSignIn) {
+  await internalAdapter.createVerificationValue({
+    identifier: logoutOf(signIn),
+    value: '',
+    expiresAt: new Date(Date.now() + SLOWEST_SIGN_IN_MS)
   });
 }
 
@@ -35,7 +61,5 @@ export async function endSessions(context: AuthContext, ownerId: string, userId:
     const signIn: KarsSignIn = JSON.parse(mark.value);
     if (signIn.userId === userId && (sessionId === null || signIn.sessionId === sessionId)) ended.push(token);
   }
-  if (ended.length === 0) return;
-  await internalAdapter.deleteSessions(ended);
-  for (const token of ended) await internalAdapter.deleteVerificationByIdentifier(markOf(token));
+  await end(context, ended);
 }

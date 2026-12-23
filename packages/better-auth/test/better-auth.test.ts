@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { DatabaseSync } from 'node:sqlite';
 
 import { betterAuth, type BetterAuthOptions } from 'better-auth';
@@ -201,6 +202,43 @@ describe.each<[string, () => BetterAuthOptions]>([
     expect((await app.logout(await signOutOfKarsId(second))).status).toBe(200);
     expect(await app.session(onSecond)).toBeNull();
     expect(await app.session(onFirst)).not.toBeNull();
+  });
+
+  it('ends a session that is still being made', async () => {
+    const browser = await server.signInAgain('wren');
+    // KARS ID runs in this process too, and must not see the request that the app is busy with.
+    const fromOutside = AsyncLocalStorage.snapshot();
+    const signOutHalfway = vi.fn(() =>
+      fromOutside(async () => {
+        expect((await app.logout(await signOutOfKarsId(browser))).status).toBe(200);
+      })
+    );
+    const app = await startApp(
+      { newAccounts: 'instant' },
+      { ...settings(), databaseHooks: { session: { create: { after: signOutHalfway } } } }
+    );
+    const { cookie } = await app.signIn(browser);
+    expect(signOutHalfway).toHaveBeenCalledOnce();
+    expect(cookie).toContain('session_token');
+    expect(await app.session(cookie)).toBeNull();
+  });
+
+  it('remembers where a session came from for as long as it lasts', async () => {
+    const app = await startApp({ newAccounts: 'instant' }, settings());
+    const { cookie } = await app.signIn(wren.cookie);
+    const { internalAdapter } = await app.auth.$context;
+    async function expiries() {
+      const { session } = (await app.session(cookie))!;
+      const mark = await internalAdapter.findVerificationValue(`kars-id:${session.token}`);
+      return [new Date(session.expiresAt).getTime(), new Date(mark!.expiresAt).getTime()] as const;
+    }
+    const [firstEnd, firstMark] = await expiries();
+    expect(firstMark).toBe(firstEnd);
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 2 * 24 * 60 * 60 * 1000 });
+    const [laterEnd, laterMark] = await expiries();
+    vi.useRealTimers();
+    expect(laterEnd).toBeGreaterThan(firstEnd);
+    expect(laterMark).toBe(laterEnd);
   });
 
   it('finds the session among more than a hundred', async () => {
