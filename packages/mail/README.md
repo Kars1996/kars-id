@@ -13,7 +13,7 @@ await sendMail({
 });
 ```
 
-Set `KARS_MAIL_URL` and `KARS_MAIL_KEY`. Without them, development prints the email and production throws.
+Set `KARS_MAIL_URL` and `KARS_MAIL_KEY`. Without them it prints the email when `NODE_ENV` is `development`, and throws otherwise. The address must use https, except on localhost.
 
 If the server doesn't answer or fails, it tries once more with the same `idempotencyKey`, so nobody gets the email twice. Pass your own key when your code may run again. It throws a `MailError` with the `status`, which is `null` when there was no answer.
 

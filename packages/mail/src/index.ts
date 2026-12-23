@@ -23,6 +23,12 @@ export class MailError extends Error {
 
 const TIMEOUT_MS = 10_000;
 const TRIES = 2;
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+function isSafe(address: string) {
+  const url = URL.canParse(address) ? new URL(address) : null;
+  return url?.protocol === 'https:' || (url?.protocol === 'http:' && LOCAL_HOSTS.has(url.hostname));
+}
 
 async function post(url: string, key: string, body: string) {
   try {
@@ -46,12 +52,13 @@ export async function sendMail({ idempotencyKey = randomUUID(), ...mail }: Mail)
   const url = process.env.KARS_MAIL_URL;
   const key = process.env.KARS_MAIL_KEY;
   if (!url || !key) {
-    if (process.env.NODE_ENV === 'production') {
+    if (process.env.NODE_ENV !== 'development') {
       throw new MailError(null, 'Set KARS_MAIL_URL and KARS_MAIL_KEY to send email.');
     }
     console.info(`[mail] To: ${mail.to}\n[mail] Subject: ${mail.subject}\n${mail.text}`);
     return;
   }
+  if (!isSafe(url)) throw new MailError(null, 'KARS_MAIL_URL must start with https://.');
 
   const body = JSON.stringify({ ...mail, to: [mail.to].flat(), idempotencyKey });
   for (let attempt = 1; ; attempt += 1) {
