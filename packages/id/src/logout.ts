@@ -1,27 +1,46 @@
-import { jwtVerify, type JWTVerifyGetKey } from 'jose';
+import { errors, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from 'jose';
+
+import { KarsIdError } from './errors.ts';
 
 const LOGOUT_EVENT = 'http://schemas.openid.net/event/backchannel-logout';
+const CLOCK_TOLERANCE_S = 30;
+const KEY_PROBLEMS = new Set([errors.JOSEError.code, errors.JWKSTimeout.code, errors.JWKSInvalid.code]);
 
 export type KarsLogout = { userId: string | null; sessionId: string | null };
 
 type LogoutCheck = { issuer: string; clientId: string; keys: JWTVerifyGetKey };
 
-export async function readLogoutToken(token: string, { issuer, clientId, keys }: LogoutCheck): Promise<KarsLogout> {
-  const { payload } = await jwtVerify(token, keys, {
-    issuer,
-    audience: clientId,
-    typ: 'logout+jwt',
-    requiredClaims: ['iat', 'jti', 'events'],
-    maxTokenAge: '5 minutes'
-  });
+function badToken(reason: string, cause?: unknown) {
+  return new KarsIdError('bad_token', reason, { cause });
+}
+
+async function verify(token: string, { issuer, clientId, keys }: LogoutCheck): Promise<JWTPayload> {
+  try {
+    const { payload } = await jwtVerify(token, keys, {
+      issuer,
+      audience: clientId,
+      typ: 'logout+jwt',
+      requiredClaims: ['iat', 'jti', 'events'],
+      maxTokenAge: '5 minutes',
+      clockTolerance: CLOCK_TOLERANCE_S
+    });
+    return payload;
+  } catch (error) {
+    if (!(error instanceof errors.JOSEError) || KEY_PROBLEMS.has(error.code)) throw error;
+    throw badToken('KARS ID did not send this logout.', error);
+  }
+}
+
+export async function readLogoutToken(token: string, check: LogoutCheck): Promise<KarsLogout> {
+  const payload = await verify(token, check);
   const events = payload.events;
   if (!events || typeof events !== 'object' || !(LOGOUT_EVENT in events)) {
-    throw new Error('The token is not a logout token.');
+    throw badToken('The token is not a logout token.');
   }
   // A nonce marks an ID token. The standard refuses it here, so nobody can replay one as a logout.
-  if ('nonce' in payload) throw new Error('A logout token must not have a nonce.');
+  if ('nonce' in payload) throw badToken('A logout token must not have a nonce.');
   const sessionId = typeof payload.sid === 'string' ? payload.sid : null;
   const userId = payload.sub ?? null;
-  if (!sessionId && !userId) throw new Error('The logout token names nobody.');
+  if (!sessionId && !userId) throw badToken('The logout token names nobody.');
   return { userId, sessionId };
 }
