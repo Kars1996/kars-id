@@ -1,0 +1,48 @@
+{
+  "name": "@kars/id-next",
+  "version": "0.1.0",
+  "description": "Lock pages of a Next.js site with KARS ID or a password",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Kars1996/kars-id.git",
+    "directory": "packages/next"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "default": "./dist/index.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "jose": "^6.3.1",
+    "openid-client": "^6.9.1"
+  },
+  "devDependencies": {
+    "@kars/id": "workspace:*",
+    "@kars/test-server": "workspace:*",
+    "@types/react": "^19.3.4",
+    "next": "^16.5.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "peerDependencies": {
+    "next": ">=15.2.3"
+  }
+}
