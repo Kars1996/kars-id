@@ -1,0 +1,12 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "tabWidth": 2,
+  "printWidth": 120,
+  "singleQuote": true,
+  "jsxSingleQuote": true,
+  "semi": true,
+  "endOfLine": "lf",
+  "trailingComma": "none",
+  "sortPackageJson": false,
+  "ignorePatterns": ["dist/**", "**/.next/**", "*.md", "pnpm-lock.yaml"]
+}
