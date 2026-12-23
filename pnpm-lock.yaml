@@ -207,10 +207,10 @@ importers:
   packages/better-auth:
     dependencies:
       jose:
-        specifier: ^6.3.1
+        specifier: ^6.0.6
         version: 6.3.1
       openid-client:
-        specifier: ^6.9.1
+        specifier: ^6.3.2
         version: 6.9.1
     devDependencies:
       '@kars/id':
@@ -226,10 +226,10 @@ importers:
   packages/id:
     dependencies:
       jose:
-        specifier: ^6.3.1
+        specifier: ^6.0.6
         version: 6.3.1
       openid-client:
-        specifier: ^6.9.1
+        specifier: ^6.3.2
         version: 6.9.1
     devDependencies:
       '@kars/test-server':
@@ -241,10 +241,10 @@ importers:
   packages/next:
     dependencies:
       jose:
-        specifier: ^6.3.1
+        specifier: ^6.0.6
         version: 6.3.1
       openid-client:
-        specifier: ^6.9.1
+        specifier: ^6.3.2
         version: 6.9.1
     devDependencies:
       '@kars/id':
