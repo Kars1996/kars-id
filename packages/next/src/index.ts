@@ -38,6 +38,10 @@ export type WithKarsIdOptions = {
 // Older versions let a visitor skip the proxy with one header (CVE-2025-29927).
 const OLDEST_NEXT = [15, 2, 3];
 const OPEN_ATTEMPTS = 3;
+const LONGEST_RETURN = 1000;
+// Browsers drop a longer cookie without a word, and the sign-in would start over for ever.
+const LONGEST_COOKIE = 4096;
+const KEEP_IN_BROWSER = 'private, max-age=31536000, immutable';
 
 const sessions = createSessions();
 
@@ -98,20 +102,25 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
   }
 
   function safeReturn(request: NextRequest, to: unknown) {
-    if (typeof to !== 'string' || !to.startsWith('/')) return '/';
-    const { origin } = request.nextUrl;
-    const url = URL.canParse(to, origin) ? new URL(to, origin) : null;
-    if (url?.origin !== origin || url.pathname.startsWith(`${ROUTES}/`)) return '/';
+    const { origin, basePath } = request.nextUrl;
+    const home = basePath || '/';
+    if (typeof to !== 'string' || !to.startsWith('/')) return home;
     // Two slashes at the front would name another site.
-    return url.pathname.replace(/^\/{2,}/, '/') + url.search;
+    const path = to.replace(/^[/\\]+/, '/');
+    const url = URL.canParse(path, origin) ? new URL(path, origin) : null;
+    if (url?.origin !== origin || url.pathname.startsWith(linkTo(request, '/'))) return home;
+    const back = url.pathname.replace(/^\/+/, '/') + url.search;
+    return back.length > LONGEST_RETURN ? home : back;
+  }
+
+  function currentPage(request: NextRequest) {
+    // `nextUrl.pathname` has no base path or language. Its `href` has both.
+    const { pathname, search } = new URL(request.nextUrl.href);
+    return safeReturn(request, pathname + search);
   }
 
   function goTo(request: NextRequest, path: string) {
-    const target = request.nextUrl.clone();
-    const { pathname, search } = new URL(path, target.origin);
-    target.pathname = pathname;
-    target.search = search;
-    return NextResponse.redirect(target, 303);
+    return NextResponse.redirect(new URL(path, request.nextUrl.origin), 303);
   }
 
   async function signIn(request: NextRequest, returnTo: string) {
@@ -144,14 +153,12 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
     const name = await attemptCookie(request.nextUrl.searchParams.get('state') ?? '');
     const attempt = await openAttempt(request.cookies.get(name)?.value, secret);
     const forget = cookieLine(name, '', 0);
-    const returnTo = attempt?.returnTo ?? '/';
+    const returnTo = attempt?.returnTo ?? safeReturn(request, null);
     try {
       if (!attempt) throw new KarsIdError('expired', 'No sign-in is open in this browser.');
       const { sessionId: _, ...signedIn } = await connect().finish(request.nextUrl.search, attempt);
-      return addCookies(goTo(request, returnTo), [
-        forget,
-        await sessionCookie({ ...signedIn, checkedAt: Date.now() }, secret)
-      ]);
+      const line = await sessionCookie({ ...signedIn, checkedAt: Date.now() }, secret);
+      return line ? addCookies(goTo(request, returnTo), [forget, line]) : addCookies(tooManyTeams(), [forget]);
     } catch (error) {
       const link = signInLink(request, 'Try again', returnTo);
       return addCookies(noticePage({ ...signInProblem(error), link }), [forget]);
@@ -160,7 +167,13 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
 
   async function sessionCookie(session: KarsSession, secret: string) {
     const lifetime = Math.floor((session.expiresAt - Date.now()) / 1000);
-    return cookieLine(cookieNames.session, await sealSession(session, secret), lifetime);
+    const line = cookieLine(cookieNames.session, await sealSession(session, secret), lifetime);
+    return line.length > LONGEST_COOKIE ? null : line;
+  }
+
+  function tooManyTeams() {
+    console.error('[kars-id] Someone has too many teams for a cookie, so they cannot sign in.');
+    return noticePage({ title: 'You’re on too many teams to open this site', status: 403 });
   }
 
   async function unlock(request: NextRequest) {
@@ -190,7 +203,7 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
       const page = noticePage({
         title: 'You’re signed out',
         status: 200,
-        link: signInLink(request, 'Sign in', '/')
+        link: signInLink(request, 'Sign in', safeReturn(request, null))
       });
       return addCookies(page, [cookieLine(cookieNames.session, '', 0), cookieLine(cookieNames.unlocked, '', 0)]);
     }
@@ -217,8 +230,7 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
       return pass(request);
     }
     if (!isPageVisit(request)) return Response.json({ error: 'Locked.' }, { status: 401 });
-    const returnTo = request.nextUrl.pathname + request.nextUrl.search;
-    return passwordPage({ action: linkTo(request, '/unlock'), returnTo });
+    return passwordPage({ action: linkTo(request, '/unlock'), returnTo: currentPage(request) });
   }
 
   async function checkPerson(request: NextRequest, team: string | null) {
@@ -229,7 +241,7 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
     const session = saved && (await recheck(saved));
     if (!session) {
       if (!isPageVisit(request)) return Response.json({ error: 'Sign in.' }, { status: 401 });
-      return signIn(request, request.nextUrl.pathname + request.nextUrl.search);
+      return signIn(request, currentPage(request));
     }
     if (team !== null && !session.user.teams.includes(team)) {
       if (!isPageVisit(request)) return Response.json({ error: 'No access.' }, { status: 403 });
@@ -246,6 +258,7 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
     const path = cleanPath(request.nextUrl.pathname);
     if (path === null) return new Response(null, { status: 400 });
     if (path.startsWith(`${ROUTES}/`)) return handleRoute(request, path);
+    if (!line) return tooManyTeams();
     const rule = findRule(path);
     if (!rule) return pass(request);
     if (rule.password) return checkPassword(request);

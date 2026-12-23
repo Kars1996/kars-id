@@ -40,7 +40,9 @@ afterEach(() => {
 
 type Visit = { method?: string; headers?: Record<string, string>; body?: BodyInit };
 
-function openBrowser(options?: WithKarsIdOptions) {
+type NextConfig = NonNullable<ConstructorParameters<typeof NextRequest>[1]>['nextConfig'];
+
+function openBrowser(options?: WithKarsIdOptions, nextConfig?: NextConfig) {
   const proxy = withKarsId(options);
   const jar = new Map<string, string>();
 
@@ -49,6 +51,7 @@ function openBrowser(options?: WithKarsIdOptions) {
     const request = new NextRequest(address.startsWith('/') ? SITE + address : address, {
       method,
       body,
+      nextConfig,
       headers: { 'sec-fetch-dest': 'document', cookie, ...headers }
     });
     const response = await proxy(request);
@@ -285,6 +288,50 @@ describe('access with KARS ID', () => {
       expect((await browser.visit(landed.href)).headers.get('location')).toBe(SITE + page);
     }
     expect([...browser.jar.keys()]).toEqual(['kars-id-session']);
+  });
+
+  it('returns to the same language, under the same base path', async () => {
+    const nils = await server.addPerson('nils');
+    const nextConfig = { basePath: '/docs', i18n: { locales: ['en', 'nl'], defaultLocale: 'en' } };
+    for (const address of ['/docs/nl/notes?page=2', '/docs/notes', '/docs/nl']) {
+      const browser = openBrowser({}, nextConfig);
+      const locked = await browser.visit(address);
+      const { search } = await server.visit(locked.headers.get('location')!, nils.cookie);
+      const back = await browser.visit(`/docs/kars-id/callback${search}`);
+      expect(back.headers.get('location')).toBe(SITE + address);
+    }
+  });
+
+  it.each(['//', '//[', '//evil.example/a', '/%5cevil.example', '/.//evil.example'])(
+    'stays on this site after signing in from %s',
+    async (address) => {
+      const person = await server.addPerson(`from-${crypto.randomUUID()}`);
+      const back = await openBrowser().signIn(SITE + address, person.cookie);
+      expect(back.status).toBe(303);
+      expect(new URL(back.headers.get('location')!).origin).toBe(SITE);
+    }
+  );
+
+  it('forgets an address that is too long for a cookie', async () => {
+    const hugo = await server.addPerson('hugo');
+    const browser = openBrowser();
+    const back = await browser.signIn(`/notes?q=${'a'.repeat(4000)}`, hugo.cookie);
+    expect(back.headers.get('location')).toBe(`${SITE}/`);
+  });
+
+  it('says so when the teams do not fit in a cookie', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const mara = await server.addPerson('mara');
+    server.teams.set(
+      mara.email,
+      Array.from({ length: 300 }, (_, index) => `team-number-${index}`)
+    );
+    const browser = openBrowser();
+    const answer = await browser.signIn('/', mara.cookie);
+    expect(answer.status).toBe(403);
+    expect(await answer.text()).toContain('too many teams');
+    expect(log).toHaveBeenCalledOnce();
+    expect(browser.jar.size).toBe(0);
   });
 
   it('keeps a sign-in open when someone else calls the callback', async () => {
