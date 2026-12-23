@@ -1,0 +1,14 @@
+{
+  "name": "@kars/test-server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@better-auth/oauth-provider": "^1.7.31",
+    "better-auth": "^1.7.31"
+  }
+}
