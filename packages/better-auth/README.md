@@ -28,6 +28,10 @@ With both settings, new accounts come only from KARS ID: the plugin refuses `/si
 
 `keepEmailSignUp: true` leaves the email sign-up open.
 
+## Opening the app from KARS ID
+
+`/api/auth/kars-id/start` signs someone in and ends on `/`. Give this address to the KARS ID dashboard, so people who click your app arrive signed in. Someone who is already signed in keeps their session. If the sign-in can't finish, such as when `newAccounts` stops it, they land on `onAPIError.errorURL`, or on `/login` if you didn't set it, with the `error` in the address.
+
 ## Connecting an old account
 
 Do it while the person is signed in to the old account. Their data stays where it is, and the emails may differ:
