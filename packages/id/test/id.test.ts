@@ -148,7 +148,11 @@ describe('a logout', () => {
   it('names the person, even when the clocks differ a little', async () => {
     const logouts = await startLogouts();
     for (const madeAt of [now, now + 20, now - 140]) {
-      expect(await logouts.kars.readLogout(await logouts.sign(madeAt))).toEqual({ userId: wren.id, sessionId: null });
+      expect(await logouts.kars.readLogout(await logouts.sign(madeAt))).toEqual({
+        userId: wren.id,
+        sessionId: null,
+        issuedAt: madeAt
+      });
     }
   });
 

@@ -32,4 +32,4 @@ const { user, accessToken, expiresAt, sessionId } = await kars.finish(url.search
 
 - `start({ signUp: true })` opens the sign-up page
 - `getUser(accessToken, userId)` asks about someone again. It returns `null` once they lose access, and throws a `KarsIdError` with the code `unreachable` when KARS ID does not answer within 5 seconds
-- `readLogout(token)` checks the `logout_token` that KARS ID posts to your logout address, and returns `userId` and `sessionId`. With a `sessionId`, end that one session. Without it, end them all. It throws a `KarsIdError` with the code `bad_token` for a token to refuse with a 400. Answer any other error with a 503
+- `readLogout(token)` checks the `logout_token` that KARS ID posts to your logout address, and returns `userId`, `sessionId` and `issuedAt`. With a `sessionId`, end that one session. Without it, end them all. It throws a `KarsIdError` with the code `bad_token` for a token to refuse with a 400. Answer any other error with a 503

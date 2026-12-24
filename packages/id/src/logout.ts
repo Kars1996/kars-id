@@ -6,7 +6,8 @@ const LOGOUT_EVENT = 'http://schemas.openid.net/event/backchannel-logout';
 const CLOCK_TOLERANCE_S = 30;
 const KEY_PROBLEMS = new Set([errors.JOSEError.code, errors.JWKSTimeout.code, errors.JWKSInvalid.code]);
 
-export type KarsLogout = { userId: string | null; sessionId: string | null };
+/** `issuedAt` counts in seconds, like the `iat` of the ID token it ends. */
+export type KarsLogout = { userId: string | null; sessionId: string | null; issuedAt: number };
 
 type LogoutCheck = { issuer: string; clientId: string; keys: JWTVerifyGetKey };
 
@@ -42,5 +43,5 @@ export async function readLogoutToken(token: string, check: LogoutCheck): Promis
   const sessionId = typeof payload.sid === 'string' ? payload.sid : null;
   const userId = payload.sub ?? null;
   if (!sessionId && !userId) throw badToken('The logout token names nobody.');
-  return { userId, sessionId };
+  return { userId, sessionId, issuedAt: payload.iat! };
 }
