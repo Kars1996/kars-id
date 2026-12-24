@@ -29,6 +29,10 @@ export function hasKarsId() {
   return Boolean(process.env.KARS_ID_CLIENT_ID && process.env.KARS_ID_CLIENT_SECRET);
 }
 
+function withError(address: string, error: string) {
+  return `${address}${address.includes('?') ? '&' : '?'}error=${error}`;
+}
+
 export function karsId({
   clientId = process.env.KARS_ID_CLIENT_ID,
   clientSecret = process.env.KARS_ID_CLIENT_SECRET,
@@ -92,16 +96,26 @@ export function karsId({
     },
     endpoints: {
       karsIdStart: createAuthEndpoint('/kars-id/start', { method: 'GET' }, async (ctx) => {
-        if (await getSessionFromCtx(ctx)) throw ctx.redirect('/');
         const errorCallbackURL = ctx.context.options.onAPIError?.errorURL ?? '/login';
-        const { headers } = (await dispatchAuthEndpoint(signInSocial(), {
-          ...ctx,
-          method: 'POST',
-          body: { provider: PROVIDER, callbackURL: '/', errorCallbackURL },
-          asResponse: false,
-          returnHeaders: true
-        })) as { headers: Headers };
-        throw new APIError('FOUND', undefined, headers);
+        let started: { headers: Headers } | null;
+        try {
+          // A cached session can belong to the last person who used this browser.
+          const session = await getSessionFromCtx(ctx, { disableCookieCache: true });
+          started = session
+            ? null
+            : ((await dispatchAuthEndpoint(signInSocial(), {
+                ...ctx,
+                method: 'POST',
+                body: { provider: PROVIDER, callbackURL: '/', errorCallbackURL },
+                asResponse: false,
+                returnHeaders: true
+              })) as { headers: Headers });
+        } catch (error) {
+          ctx.context.logger.error('Could not start a sign-in with KARS ID.', error);
+          throw ctx.redirect(withError(errorCallbackURL, 'kars_id_unavailable'));
+        }
+        if (!started) throw ctx.redirect('/');
+        throw new APIError('FOUND', undefined, started.headers);
       }),
       karsIdLogout: createAuthEndpoint(
         '/kars-id/logout',
@@ -114,8 +128,8 @@ export function karsId({
           const logout = typeof token === 'string' ? await readLogout(token, ctx.context) : null;
           if (!logout?.userId) throw new APIError('BAD_REQUEST', { message: 'Not a logout.' });
 
-          const { userId, sessionId } = logout;
-          if (sessionId) await rememberLogout(ctx.context, { userId, sessionId });
+          const { userId, sessionId, issuedAt } = logout;
+          await rememberLogout(ctx.context, { userId, sessionId, issuedAt });
           const account = await ctx.context.internalAdapter.findAccountByKey({
             providerId: PROVIDER,
             accountId: userId
@@ -143,10 +157,11 @@ export function karsId({
           matcher: ({ path, params }) => path === '/callback/:id' && params?.id === PROVIDER,
           handler: createAuthMiddleware(async (ctx) => {
             const signIn = await getOAuthState();
-            const { sub, sid } = (signIn && signedInAs.get(signIn)) ?? {};
+            const { sub, sid, iat } = (signIn && signedInAs.get(signIn)) ?? {};
             const started = ctx.context.newSession;
             if (!started || typeof sub !== 'string' || typeof sid !== 'string') return;
-            await rememberSession(ctx.context, started.session, { userId: sub, sessionId: sid });
+            const issuedAt = typeof iat === 'number' ? iat : 0;
+            await rememberSession(ctx.context, started.session, { userId: sub, sessionId: sid, issuedAt });
           })
         }
       ]

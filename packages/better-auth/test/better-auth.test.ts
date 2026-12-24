@@ -181,6 +181,25 @@ describe('a visit from the KARS ID dashboard', () => {
     expect((await app.session(old))?.user.email).toBe(body.email);
   });
 
+  it('does not trust a cached session of the last person', async () => {
+    const app = await startApp(
+      { newAccounts: 'instant' },
+      { session: { cookieCache: { enabled: true, maxAge: 300 } } }
+    );
+    const browser = await server.signInAgain('wren');
+    const { cookie } = await app.signIn(browser);
+    expect((await app.open(cookie)).headers.get('location')).toBe('/');
+    expect((await app.logout(await signOutOfKarsId(browser))).status).toBe(200);
+    expect((await app.open(cookie)).headers.get('location')).toContain(server.url);
+  });
+
+  it('goes to the error page while KARS ID is away', async () => {
+    const app = await startApp({ issuer: 'http://localhost:9' }, { onAPIError: { errorURL: '/welcome?from=kars' } });
+    const answer = await app.open();
+    expect(answer.status).toBe(302);
+    expect(answer.headers.get('location')).toBe('/welcome?from=kars&error=kars_id_unavailable');
+  });
+
   it('sends someone new to the error page of the app, or to the login page', async () => {
     const app = await startApp();
     expect(await app.arrive(wren.cookie)).toMatchObject({ location: '/login?error=signup_disabled' });
@@ -294,16 +313,35 @@ describe.each<[string, () => BetterAuthOptions]>([
   });
 });
 
+/** Signs logouts for wren without a session, which the test server cannot send itself. */
+async function startSigning() {
+  const { publicKey, privateKey } = await generateKeyPair('EdDSA');
+  const extraKey = { ...(await exportJWK(publicKey)), kid: 'extra', alg: 'EdDSA' };
+  const otherFetch = globalThis.fetch;
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const answer = await otherFetch(input, init);
+    if (!String(input).endsWith('/jwks')) return answer;
+    return Response.json({ keys: [...(await answer.json()).keys, extraKey] });
+  });
+
+  function sign(issuedAt = Math.floor(Date.now() / 1000)) {
+    return new SignJWT({ events: { 'http://schemas.openid.net/event/backchannel-logout': {} } })
+      .setProtectedHeader({ alg: 'EdDSA', kid: 'extra', typ: 'logout+jwt' })
+      .setIssuer(`${server.url}/api/auth`)
+      .setAudience(keys.clientId)
+      .setSubject(wren.id)
+      .setJti('one')
+      .setIssuedAt(issuedAt)
+      .setExpirationTime('2 minutes')
+      .sign(privateKey);
+  }
+
+  return { sign, stop: () => vi.stubGlobal('fetch', otherFetch) };
+}
+
 describe('a logout with no session', () => {
   it('ends every session that KARS ID started, and no other', { timeout: 30_000 }, async () => {
-    const { publicKey, privateKey } = await generateKeyPair('EdDSA');
-    const extraKey = { ...(await exportJWK(publicKey)), kid: 'extra', alg: 'EdDSA' };
-    const otherFetch = globalThis.fetch;
-    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-      const answer = await otherFetch(input, init);
-      if (!String(input).endsWith('/jwks')) return answer;
-      return Response.json({ keys: [...(await answer.json()).keys, extraKey] });
-    });
+    const { sign, stop } = await startSigning();
     const app = await startApp({ newAccounts: 'instant', keepEmailSignUp: true });
     const body = { name: 'old', email: 'old@example.com', password: 'a-long-test-password' };
     const withPassword = cookiesOf(await app.send('/sign-up/email', body));
@@ -311,17 +349,8 @@ describe('a logout with no session', () => {
     const cookies = [];
     for (let count = 0; count < 105; count += 1) cookies.push((await app.signIn(wren.cookie)).cookie);
 
-    const token = await new SignJWT({ events: { 'http://schemas.openid.net/event/backchannel-logout': {} } })
-      .setProtectedHeader({ alg: 'EdDSA', kid: 'extra', typ: 'logout+jwt' })
-      .setIssuer(`${server.url}/api/auth`)
-      .setAudience(keys.clientId)
-      .setSubject(wren.id)
-      .setJti('one')
-      .setIssuedAt()
-      .setExpirationTime('2 minutes')
-      .sign(privateKey);
-    expect((await app.logout(token)).status).toBe(200);
-    vi.stubGlobal('fetch', otherFetch);
+    expect((await app.logout(await sign())).status).toBe(200);
+    stop();
 
     const left = await Promise.all(cookies.map((cookie) => app.session(cookie)));
     expect(left.filter(Boolean)).toHaveLength(0);
@@ -374,5 +403,24 @@ describe('without keys', () => {
   it('stops the app when only one is set', () => {
     expect(() => karsId({ clientId: 'one', clientSecret: '' })).toThrow('KARS_ID_CLIENT_SECRET');
     expect(() => karsId({ clientId: '', clientSecret: 'one' })).toThrow('KARS_ID_CLIENT_ID');
+  });
+
+  it('ends a session that is still being made, and not one from a later sign-in', async () => {
+    const { sign, stop } = await startSigning();
+    const token = await sign();
+    const fromOutside = AsyncLocalStorage.snapshot();
+    const logoutHalfway = vi.fn(() => fromOutside(async () => void (await app.logout(token))));
+    const app = await startApp(
+      { newAccounts: 'instant' },
+      { databaseHooks: { session: { create: { after: logoutHalfway } } } }
+    );
+    const { cookie } = await app.signIn(wren.cookie);
+    expect(await app.session(cookie)).toBeNull();
+
+    await app.logout(await sign(Math.floor(Date.now() / 1000) - 2));
+    logoutHalfway.mockImplementation(async () => undefined);
+    const later = await app.signIn(wren.cookie);
+    expect(await app.session(later.cookie)).not.toBeNull();
+    stop();
   });
 });

@@ -30,7 +30,7 @@ With both settings, new accounts come only from KARS ID: the plugin refuses `/si
 
 ## Opening the app from KARS ID
 
-`/api/auth/kars-id/start` signs someone in and ends on `/`. Give this address to the KARS ID dashboard, so people who click your app arrive signed in. Someone who is already signed in keeps their session. If the sign-in can't finish, such as when `newAccounts` stops it, they land on `onAPIError.errorURL`, or on `/login` if you didn't set it, with the `error` in the address.
+`/api/auth/kars-id/start` signs someone in and ends on `/`. Give this address to the KARS ID dashboard, so people who click your app arrive signed in. Someone who is already signed in keeps their session. If the sign-in can't finish, such as when `newAccounts` stops it, they land on `onAPIError.errorURL`, or on `/login` if you didn't set it, with the `error` in the address. It is `kars_id_unavailable` while KARS ID can't be reached.
 
 ## Connecting an old account
 
@@ -42,6 +42,6 @@ await authClient.linkSocial({ provider: 'kars', callbackURL: '/settings' });
 
 ## Signing out
 
-When someone signs out of KARS ID, it posts to `/api/auth/kars-id/logout` and the plugin ends the session that came from that sign-in. Their other devices stay signed in. Register that address with the app, or nothing is sent. This works with `secondaryStorage` too.
+When someone signs out of KARS ID, it posts to `/api/auth/kars-id/logout` and the plugin ends the session that came from that sign-in. Their other devices stay signed in. When someone loses access to the app or disconnects it, every session that KARS ID started there ends. Register that address with the app, or nothing is sent. This works with `secondaryStorage` too.
 
 With Better Auth's `session.cookieCache` on, a browser keeps an ended session until its cached copy runs out. Keep `maxAge` short.
