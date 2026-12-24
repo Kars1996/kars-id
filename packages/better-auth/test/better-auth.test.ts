@@ -70,6 +70,18 @@ async function startApp(options: KarsIdPluginOptions = {}, settings: BetterAuthO
     return { cookie: cookiesOf(done), location: done.headers.get('location') ?? '' };
   }
 
+  function open(cookie = '', query = '') {
+    const headers = { cookie, 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate' };
+    return auth.handler(new Request(`${APP}/api/auth/kars-id/start${query}`, { headers }));
+  }
+
+  async function arrive(browser: string) {
+    const started = await open();
+    const landed = await server.visit(started.headers.get('location')!, browser);
+    const done = await auth.handler(new Request(landed, { headers: { cookie: cookiesOf(started) } }));
+    return { cookie: cookiesOf(done), location: done.headers.get('location') };
+  }
+
   async function link(cookie: string, browser: string) {
     const started = await send('/link-social', { provider: 'kars', callbackURL: '/' }, cookie);
     const landed = await server.visit((await started.json()).url, browser);
@@ -84,7 +96,7 @@ async function startApp(options: KarsIdPluginOptions = {}, settings: BetterAuthO
     return auth.handler(new Request(LOGOUT, { method: 'POST', body: new URLSearchParams({ logout_token: token }) }));
   }
 
-  return { auth, send, signIn, link, session, logout };
+  return { auth, send, signIn, open, arrive, link, session, logout };
 }
 
 async function signOutOfKarsId(browser: string) {
@@ -146,6 +158,34 @@ describe('new accounts', () => {
     await app.send('/sign-up/email', body);
     const { cookie } = await app.signIn(wren.cookie);
     expect(await app.session(cookie)).toBeNull();
+  });
+});
+
+describe('a visit from the KARS ID dashboard', () => {
+  it('signs in and ends on the home page, wherever the link asks to go', async () => {
+    const app = await startApp({ newAccounts: 'instant' });
+    const started = await app.open('', '?callbackURL=https://evil.example&errorCallbackURL=https://evil.example');
+    expect(started.status).toBe(302);
+    const landed = await server.visit(started.headers.get('location')!, wren.cookie);
+    const done = await app.auth.handler(new Request(landed, { headers: { cookie: cookiesOf(started) } }));
+    expect(done.headers.get('location')).toBe('/');
+    expect((await app.session(cookiesOf(done)))?.user.email).toBe(wren.email);
+  });
+
+  it('leaves a session that is there alone', async () => {
+    const app = await startApp({ keepEmailSignUp: true });
+    const body = { name: 'old', email: 'old@example.com', password: 'a-long-test-password' };
+    const old = cookiesOf(await app.send('/sign-up/email', body));
+    const answer = await app.open(old);
+    expect([answer.status, answer.headers.get('location'), cookiesOf(answer)]).toEqual([302, '/', '']);
+    expect((await app.session(old))?.user.email).toBe(body.email);
+  });
+
+  it('sends someone new to the error page of the app, or to the login page', async () => {
+    const app = await startApp();
+    expect(await app.arrive(wren.cookie)).toMatchObject({ location: '/login?error=signup_disabled' });
+    const other = await startApp({}, { onAPIError: { errorURL: '/welcome' } });
+    expect(await other.arrive(wren.cookie)).toMatchObject({ location: '/welcome?error=signup_disabled' });
   });
 });
 
@@ -322,6 +362,7 @@ describe('without keys', () => {
     const body = { name: 'ren', email: 'ren@example.com', password: 'a-long-test-password' };
     expect((await app.send('/sign-up/email', body)).status).toBe(200);
     expect((await app.send('/sign-in/social', { provider: 'kars' })).status).toBe(404);
+    expect((await app.open()).status).toBe(404);
   });
 
   it.each(['closed', 'ask'] as const)('leaves email sign-up to the app with %s', async (newAccounts) => {

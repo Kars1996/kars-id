@@ -1,6 +1,14 @@
 import { KarsIdError, createKarsId, discoveryUrl } from '@kars/id';
 import type { AuthContext, BetterAuthPlugin } from 'better-auth';
-import { APIError, createAuthEndpoint, createAuthMiddleware, getOAuthState } from 'better-auth/api';
+import {
+  APIError,
+  createAuthEndpoint,
+  createAuthMiddleware,
+  dispatchAuthEndpoint,
+  getOAuthState,
+  getSessionFromCtx,
+  signInSocial
+} from 'better-auth/api';
 import { genericOAuth } from 'better-auth/plugins';
 import { decodeJwt } from 'jose';
 
@@ -83,6 +91,18 @@ export function karsId({
       };
     },
     endpoints: {
+      karsIdStart: createAuthEndpoint('/kars-id/start', { method: 'GET' }, async (ctx) => {
+        if (await getSessionFromCtx(ctx)) throw ctx.redirect('/');
+        const errorCallbackURL = ctx.context.options.onAPIError?.errorURL ?? '/login';
+        const { headers } = (await dispatchAuthEndpoint(signInSocial(), {
+          ...ctx,
+          method: 'POST',
+          body: { provider: PROVIDER, callbackURL: '/', errorCallbackURL },
+          asResponse: false,
+          returnHeaders: true
+        })) as { headers: Headers };
+        throw new APIError('FOUND', undefined, headers);
+      }),
       karsIdLogout: createAuthEndpoint(
         '/kars-id/logout',
         {
