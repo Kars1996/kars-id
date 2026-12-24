@@ -1,4 +1,4 @@
-import { KarsIdError, createKarsId, type KarsId, type KarsUser } from '@kars/id';
+import { KarsIdError, type KarsUser } from '@kars/id';
 import { cookies } from 'next/headers.js';
 import nextPackage from 'next/package.json' with { type: 'json' };
 import { NextResponse, type NextRequest } from 'next/server.js';
@@ -6,6 +6,7 @@ import { NextResponse, type NextRequest } from 'next/server.js';
 import {
   ATTEMPT_LIFETIME_S,
   UNLOCK_LIFETIME_S,
+  attemptCookie,
   cookieLine,
   cookieNames,
   cookieSecret,
@@ -18,9 +19,12 @@ import {
   type KarsSession
 } from './cookies.ts';
 import { LockedError } from './errors.ts';
+import { checkNext } from './next-version.ts';
 import { noticePage, passwordPage } from './pages.ts';
 import { createTryLimit, isSame } from './password.ts';
 import { cleanPath, readRules, type KarsRule } from './rules.ts';
+import { getSessions } from './sessions.ts';
+import { ACCESS_ENV, PASSWORD_ENV, ROUTES, missing } from './settings.ts';
 
 export type { KarsUser } from '@kars/id';
 export type { KarsRule } from './rules.ts';
@@ -32,25 +36,19 @@ export type WithKarsIdOptions = {
   proxy?: (request: NextRequest) => Response | undefined | Promise<Response | undefined>;
 };
 
-const ROUTES = '/kars-id';
-const CHECK_EVERY_MS = 5 * 60 * 1000;
-// Older versions let a visitor skip the proxy with one header (CVE-2025-29927).
-const OLDEST_NEXT = [15, 2, 3];
-
-const ACCESS_ENV = ['KARS_ID_CLIENT_ID', 'KARS_ID_CLIENT_SECRET', 'KARS_ID_APP_URL', 'KARS_ID_COOKIE_SECRET'];
-const PASSWORD_ENV = ['KARS_ID_PAGE_PASSWORD', 'KARS_ID_COOKIE_SECRET'];
-
-function checkNext(version: string) {
-  const parts = version.split(/[.-]/).map(Number);
-  const different = OLDEST_NEXT.findIndex((part, index) => parts[index] !== part);
-  if (different !== -1 && !(parts[different]! > OLDEST_NEXT[different]!)) {
-    throw new Error(`@kars/id-next needs Next ${OLDEST_NEXT.join('.')} or later, not ${version}.`);
-  }
-}
-
-function missing(names: string[]) {
-  return names.filter((name) => (name === 'KARS_ID_COOKIE_SECRET' ? !cookieSecret() : !process.env[name]));
-}
+const OPEN_ATTEMPTS = 3;
+const LONGEST_RETURN = 1000;
+// Browsers drop a longer cookie without a word, and the sign-in would start over for ever.
+const LONGEST_COOKIE = 4096;
+const LONGEST_SESSION_MS = 60 * 60 * 1000;
+const KEEP_IN_BROWSER = 'private, max-age=31536000, immutable';
+const CDN_HEADERS = [
+  'cdn-cache-control',
+  'cloudflare-cdn-cache-control',
+  'netlify-cdn-cache-control',
+  'surrogate-control',
+  'vercel-cdn-cache-control'
+];
 
 function isPageVisit({ method, headers }: NextRequest) {
   if (method !== 'GET' && method !== 'HEAD') return false;
@@ -71,28 +69,49 @@ function signInProblem(error: unknown) {
   return { title: 'KARS ID isn’t answering', status: 502 };
 }
 
+/** With a base path and a language, Next hands over `/nl/docs/nl/page` and finds no base path in it. */
+function repairAddress({ nextUrl }: NextRequest) {
+  if (nextUrl.basePath || !nextUrl.locale) return;
+  const { origin, pathname, search } = nextUrl;
+  const rest = nextUrl.clone();
+  rest.href = origin + pathname + search;
+  if (rest.basePath) nextUrl.href = origin + pathname + search;
+}
+
+/** The headers of some responses are frozen. */
+function copyOf(response: Response) {
+  return new NextResponse(response.body, response);
+}
+
 function addCookies(response: Response, lines: string[]) {
-  // The headers of some responses are frozen, so the cookies go on a copy.
-  const copy = new NextResponse(response.body, response);
+  const copy = copyOf(response);
   for (const line of lines) copy.headers.append('set-cookie', line);
   return copy;
+}
+
+/** Next marks a static page for shared caches, which would hand it to people outside the lock. */
+function keepPrivate(response: Response, path: string) {
+  const isThrough = response.headers.has('x-middleware-next');
+  const isBuildFile = process.env.NODE_ENV === 'production' && path.startsWith('/_next/static/');
+  const copy = copyOf(response);
+  for (const name of CDN_HEADERS) copy.headers.set(name, 'no-store');
+  copy.headers.set('x-accel-expires', '0');
+  copy.headers.set('cache-control', isThrough && isBuildFile ? KEEP_IN_BROWSER : 'private, no-store');
+  return copy;
+}
+
+async function hasPassword(cookie: { value: string } | undefined) {
+  const secret = cookieSecret();
+  const password = process.env.KARS_ID_PAGE_PASSWORD;
+  return Boolean(secret && password && (await isUnlocked(cookie?.value, password, secret)));
 }
 
 export function withKarsId({ public: open = [], rules = { '/*': { access: true } }, proxy }: WithKarsIdOptions = {}) {
   checkNext(nextPackage.version);
   const findRule = readRules(open, rules);
-  const limit = createTryLimit();
+  const takeTry = createTryLimit();
+  const { connect, recheck, end } = getSessions();
   const warned = new Set<string>();
-  let kars: KarsId | undefined;
-
-  function connect() {
-    kars ??= createKarsId({
-      clientId: process.env.KARS_ID_CLIENT_ID!,
-      clientSecret: process.env.KARS_ID_CLIENT_SECRET!,
-      redirectUri: `${process.env.KARS_ID_APP_URL!.replace(/\/$/, '')}${ROUTES}/callback`
-    });
-    return kars;
-  }
 
   function refuseWithout(names: string[]) {
     const gaps = missing(names).join(', ');
@@ -110,27 +129,40 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
   }
 
   function safeReturn(request: NextRequest, to: unknown) {
-    if (typeof to !== 'string' || !to.startsWith('/')) return '/';
-    const { origin } = request.nextUrl;
-    const url = URL.canParse(to, origin) ? new URL(to, origin) : null;
-    if (url?.origin !== origin || url.pathname.startsWith(`${ROUTES}/`)) return '/';
+    const { origin, basePath } = request.nextUrl;
+    const home = basePath || '/';
+    if (typeof to !== 'string' || !to.startsWith('/')) return home;
     // Two slashes at the front would name another site.
-    return url.pathname.replace(/^\/{2,}/, '/') + url.search;
+    const path = to.replace(/^[/\\]+/, '/');
+    const url = URL.canParse(path, origin) ? new URL(path, origin) : null;
+    if (url?.origin !== origin) return home;
+    const page = request.nextUrl.clone();
+    page.href = url.href;
+    if (cleanPath(page.pathname)?.startsWith(`${ROUTES}/`)) return home;
+    const back = url.pathname.replace(/^\/+/, '/') + url.search;
+    return back.length > LONGEST_RETURN ? home : back;
+  }
+
+  function currentPage(request: NextRequest) {
+    // `nextUrl.pathname` has no base path or language. Its `href` has both.
+    const { pathname, search } = new URL(request.nextUrl.href);
+    return safeReturn(request, pathname + search);
   }
 
   function goTo(request: NextRequest, path: string) {
-    const target = request.nextUrl.clone();
-    const { pathname, search } = new URL(path, target.origin);
-    target.pathname = pathname;
-    target.search = search;
-    return NextResponse.redirect(target, 303);
+    return NextResponse.redirect(new URL(path, request.nextUrl.origin), 303);
   }
 
   async function signIn(request: NextRequest, returnTo: string) {
     try {
       const { url, attempt } = await connect().start();
       const saved = await sealAttempt({ ...attempt, returnTo }, cookieSecret()!);
-      return addCookies(NextResponse.redirect(url, 303), [cookieLine(cookieNames.attempt, saved, ATTEMPT_LIFETIME_S)]);
+      const attempts = request.cookies.getAll().filter(({ name }) => name.startsWith(cookieNames.attempts));
+      return addCookies(NextResponse.redirect(url, 303), [
+        // Browsers send the oldest cookie first.
+        ...attempts.slice(0, 1 - OPEN_ATTEMPTS).map(({ name }) => cookieLine(name, '', 0)),
+        cookieLine(await attemptCookie(attempt.state), saved, ATTEMPT_LIFETIME_S)
+      ]);
     } catch (error) {
       console.error('[kars-id] KARS ID did not answer.', error);
       return noticePage({
@@ -148,16 +180,16 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
 
   async function finishSignIn(request: NextRequest) {
     const secret = cookieSecret()!;
-    const attempt = await openAttempt(request.cookies.get(cookieNames.attempt)?.value, secret);
-    const forget = cookieLine(cookieNames.attempt, '', 0);
-    const returnTo = attempt?.returnTo ?? '/';
+    const name = await attemptCookie(request.nextUrl.searchParams.get('state') ?? '');
+    const attempt = await openAttempt(request.cookies.get(name)?.value, secret);
+    const forget = cookieLine(name, '', 0);
+    const returnTo = attempt?.returnTo ?? safeReturn(request, null);
     try {
       if (!attempt) throw new KarsIdError('expired', 'No sign-in is open in this browser.');
       const { sessionId: _, ...signedIn } = await connect().finish(request.nextUrl.search, attempt);
-      return addCookies(goTo(request, returnTo), [
-        forget,
-        await sessionCookie({ ...signedIn, checkedAt: Date.now() }, secret)
-      ]);
+      const expiresAt = Math.min(signedIn.expiresAt, Date.now() + LONGEST_SESSION_MS);
+      const line = await sessionCookie({ ...signedIn, expiresAt, checkedAt: Date.now() }, secret);
+      return line ? addCookies(goTo(request, returnTo), [forget, line]) : addCookies(tooManyTeams(), [forget]);
     } catch (error) {
       const link = signInLink(request, 'Try again', returnTo);
       return addCookies(noticePage({ ...signInProblem(error), link }), [forget]);
@@ -166,23 +198,29 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
 
   async function sessionCookie(session: KarsSession, secret: string) {
     const lifetime = Math.floor((session.expiresAt - Date.now()) / 1000);
-    return cookieLine(cookieNames.session, await sealSession(session, secret), lifetime);
+    const line = cookieLine(cookieNames.session, await sealSession(session, secret), lifetime);
+    return line.length > LONGEST_COOKIE ? null : line;
+  }
+
+  function tooManyTeams() {
+    console.error('[kars-id] Someone has too many teams for a cookie, so they cannot sign in.');
+    return noticePage({ title: 'You’re on too many teams to open this site', status: 403 });
   }
 
   async function unlock(request: NextRequest) {
     const form = await request.formData().catch(() => null);
     const returnTo = safeReturn(request, form?.get('to'));
     const action = linkTo(request, '/unlock');
-    const visitor = visitorOf(request);
-    if (limit.isFull(visitor)) {
+    const giveBack = takeTry(visitorOf(request));
+    if (!giveBack) {
       const problem = 'Too many tries. Wait a minute.';
       return passwordPage({ action, returnTo, problem, status: 429 });
     }
     const password = process.env.KARS_ID_PAGE_PASSWORD!;
     if (!(await isSame(String(form?.get('password') ?? ''), password))) {
-      limit.countWrong(visitor);
       return passwordPage({ action, returnTo, problem: 'Wrong password.' });
     }
+    giveBack();
     return addCookies(goTo(request, returnTo), [
       cookieLine(cookieNames.unlocked, await signUnlock(password, cookieSecret()!), UNLOCK_LIFETIME_S)
     ]);
@@ -193,10 +231,12 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
       return refuseWithout(PASSWORD_ENV) ?? unlock(request);
     }
     if (path === `${ROUTES}/sign-out` && request.method === 'POST') {
+      const session = await openSession(request.cookies.get(cookieNames.session)?.value, cookieSecret() ?? '');
+      if (session) end(session);
       const page = noticePage({
         title: 'You’re signed out',
         status: 200,
-        link: signInLink(request, 'Sign in', '/')
+        link: signInLink(request, 'Sign in', safeReturn(request, null))
       });
       return addCookies(page, [cookieLine(cookieNames.session, '', 0), cookieLine(cookieNames.unlocked, '', 0)]);
     }
@@ -218,25 +258,9 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
   async function checkPassword(request: NextRequest) {
     const refused = refuseWithout(PASSWORD_ENV);
     if (refused) return refused;
-    const token = request.cookies.get(cookieNames.unlocked)?.value;
-    if (await isUnlocked(token, process.env.KARS_ID_PAGE_PASSWORD!, cookieSecret()!)) {
-      return pass(request);
-    }
+    if (await hasPassword(request.cookies.get(cookieNames.unlocked))) return pass(request);
     if (!isPageVisit(request)) return Response.json({ error: 'Locked.' }, { status: 401 });
-    const returnTo = request.nextUrl.pathname + request.nextUrl.search;
-    return passwordPage({ action: linkTo(request, '/unlock'), returnTo });
-  }
-
-  async function recheck(session: KarsSession) {
-    if (Date.now() - session.checkedAt < CHECK_EVERY_MS) return session;
-    try {
-      const user = await connect().getUser(session.accessToken, session.user.id);
-      return user && { ...session, user, checkedAt: Date.now() };
-    } catch (error) {
-      // KARS ID is down. The session still ends with its access token, within the hour.
-      console.warn('[kars-id] Could not check a session.', error);
-      return session;
-    }
+    return passwordPage({ action: linkTo(request, '/unlock'), returnTo: currentPage(request) });
   }
 
   async function checkPerson(request: NextRequest, team: string | null) {
@@ -247,7 +271,7 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
     const session = saved && (await recheck(saved));
     if (!session) {
       if (!isPageVisit(request)) return Response.json({ error: 'Sign in.' }, { status: 401 });
-      return signIn(request, request.nextUrl.pathname + request.nextUrl.search);
+      return signIn(request, currentPage(request));
     }
     if (team !== null && !session.user.teams.includes(team)) {
       if (!isPageVisit(request)) return Response.json({ error: 'No access.' }, { status: 403 });
@@ -255,28 +279,32 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
     }
     if (session === saved) return pass(request);
     const line = await sessionCookie(session, secret);
+    if (!line) return tooManyTeams();
     // The page that renders now must read the new answer too, not only the next request.
     request.cookies.set(cookieNames.session, line.slice(line.indexOf('=') + 1, line.indexOf(';')));
     return pass(request, [line]);
   }
 
   return async function karsIdProxy(request: NextRequest): Promise<Response> {
+    repairAddress(request);
     const path = cleanPath(request.nextUrl.pathname);
     if (path === null) return new Response(null, { status: 400 });
-    if (path.startsWith(`${ROUTES}/`)) return handleRoute(request, path);
+    // With `skipProxyUrlNormalize`, Next does not say which page this data is for.
+    if (path.startsWith('/_next/data/')) return new Response(null, { status: 404 });
+    if (path.startsWith(`${ROUTES}/`)) return keepPrivate(await handleRoute(request, path), path);
     const rule = findRule(path);
     if (!rule) return pass(request);
-    if ('password' in rule) return checkPassword(request);
-    return checkPerson(request, 'team' in rule ? rule.team : null);
+    const response = rule.password ? await checkPassword(request) : await checkPerson(request, rule.team ?? null);
+    return keepPrivate(response, path);
   };
 }
 
 export async function getKarsUser(): Promise<KarsUser | null> {
   // Read the cookies first. A build has no secret, and Next must not save the page as signed out.
   const token = (await cookies()).get(cookieNames.session)?.value;
-  const secret = cookieSecret();
-  if (!secret) return null;
-  const session = await openSession(token, secret);
+  if (missing(ACCESS_ENV).length > 0) return null;
+  const saved = await openSession(token, cookieSecret()!);
+  const session = saved && (await getSessions().recheck(saved));
   return session?.user ?? null;
 }
 
@@ -290,10 +318,7 @@ export async function requireKarsUser({ team }: { team?: string } = {}): Promise
 }
 
 export async function requirePagePassword(): Promise<void> {
-  const secret = cookieSecret();
-  const password = process.env.KARS_ID_PAGE_PASSWORD;
-  const token = (await cookies()).get(cookieNames.unlocked)?.value;
-  if (!secret || !password || !(await isUnlocked(token, password, secret))) {
+  if (!(await hasPassword((await cookies()).get(cookieNames.unlocked)))) {
     throw new LockedError('locked', 'Enter the page password first.');
   }
 }

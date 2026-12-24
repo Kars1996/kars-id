@@ -50,13 +50,44 @@ describe('sendMail', () => {
     expect(fetched).toHaveBeenCalledTimes(1);
   });
 
-  it('prints the email in development and throws in production', async () => {
+  it('gives a reason that people can read, without the key', async () => {
+    const answers: [unknown, string][] = [
+      [{ error: { message: 'No such sender.' } }, 'The mail server refused the email (400): No such sender.'],
+      [{ error: { code: 7 } }, 'The mail server refused the email (400)'],
+      [
+        { error: 'The key test-key is not valid.' },
+        'The mail server refused the email (400): The key [key] is not valid.'
+      ]
+    ];
+    for (const [answer, message] of answers) {
+      fetched.mockResolvedValue(Response.json(answer, { status: 400 }));
+      await expect(sendMail(MAIL)).rejects.toMatchObject({ message });
+    }
+  });
+
+  it('prints the email in development only', async () => {
     vi.stubEnv('KARS_MAIL_KEY', '');
+    vi.stubEnv('NODE_ENV', 'development');
     const print = vi.spyOn(console, 'info').mockImplementation(() => {});
     await sendMail(MAIL);
     expect(print.mock.calls[0]?.[0]).toContain('123456');
-    vi.stubEnv('NODE_ENV', 'production');
-    await expect(sendMail(MAIL)).rejects.toThrow('KARS_MAIL_URL');
+    for (const mode of ['production', 'test', undefined]) {
+      vi.stubEnv('NODE_ENV', mode);
+      await expect(sendMail(MAIL)).rejects.toThrow('KARS_MAIL_URL');
+    }
+    expect(print).toHaveBeenCalledOnce();
     expect(fetched).not.toHaveBeenCalled();
+  });
+
+  it('keeps the key off plain http, except on this machine', async () => {
+    fetched.mockImplementation(async () => new Response(null, { status: 202 }));
+    for (const url of ['http://mail.example.com/send', 'http://localhost.example.com/send', 'mail.example.com/send']) {
+      vi.stubEnv('KARS_MAIL_URL', url);
+      await expect(sendMail(MAIL)).rejects.toThrow('https');
+    }
+    expect(fetched).not.toHaveBeenCalled();
+    vi.stubEnv('KARS_MAIL_URL', 'http://localhost:3000/send');
+    await sendMail(MAIL);
+    expect(fetched).toHaveBeenCalledOnce();
   });
 });

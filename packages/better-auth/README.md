@@ -14,11 +14,11 @@ export const auth = betterAuth({
 await authClient.signIn.social({ provider: 'kars', callbackURL: '/', errorCallbackURL: '/login' });
 ```
 
-Set `KARS_ID_CLIENT_ID` and `KARS_ID_CLIENT_SECRET`. Without them the plugin does nothing, and `hasKarsId()` returns `false` so you can hide the button.
+Set `KARS_ID_CLIENT_ID` and `KARS_ID_CLIENT_SECRET`. Without both, the plugin does nothing at all: **email sign-up is open or closed as the app sets it, whatever `newAccounts` says**. `hasKarsId()` then returns `false`, so you can hide the button. With only one of them the app doesn't start.
 
 ## New accounts
 
-New accounts come only from KARS ID: the plugin refuses `/sign-up/email`. Old accounts still sign in the way they did. If you have other social providers, set `disableSignUp: true` on each of them.
+With both settings, new accounts come only from KARS ID: the plugin refuses `/sign-up/email`. Old accounts still sign in the way they did. If you have other social providers, set `disableSignUp: true` on each of them.
 
 `newAccounts` sets what happens to someone who has no account in the app yet:
 
@@ -27,6 +27,10 @@ New accounts come only from KARS ID: the plugin refuses `/sign-up/email`. Old ac
 - `'closed'` lets nobody new in
 
 `keepEmailSignUp: true` leaves the email sign-up open.
+
+## Opening the app from KARS ID
+
+`/api/auth/kars-id/start` signs someone in and ends on `/`. Give this address to the KARS ID dashboard, so people who click your app arrive signed in. Someone who is already signed in keeps their session. If the sign-in can't finish, such as when `newAccounts` stops it, they land on `onAPIError.errorURL`, or on `/login` if you didn't set it, with the `error` in the address. It is `kars_id_unavailable` while KARS ID can't be reached.
 
 ## Connecting an old account
 
@@ -38,4 +42,6 @@ await authClient.linkSocial({ provider: 'kars', callbackURL: '/settings' });
 
 ## Signing out
 
-When someone signs out of KARS ID, it posts to `/api/auth/kars-id/logout` and the plugin ends the session that came from that sign-in. Their other devices stay signed in. Register that address with the app, or nothing is sent.
+When someone signs out of KARS ID, it posts to `/api/auth/kars-id/logout` and the plugin ends the session that came from that sign-in. Their other devices stay signed in. When someone loses access to the app or disconnects it, every session that KARS ID started there ends. Register that address with the app, or nothing is sent. This works with `secondaryStorage` too.
+
+With Better Auth's `session.cookieCache` on, a browser keeps an ended session until its cached copy runs out. Keep `maxAge` short.

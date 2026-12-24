@@ -1,20 +1,29 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 
-import { createKarsId, type KarsId } from '../src/index.ts';
+import { SignJWT, exportJWK, generateKeyPair } from 'jose';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+
+import { KarsIdError, createKarsId, type KarsId } from '../src/index.ts';
 import { startKarsId, type TestKarsId } from '@kars/test-server';
 
 const REDIRECT = 'http://localhost:9999/callback';
 
 let server: TestKarsId;
 let kars: KarsId;
+let app: { clientId: string; clientSecret: string };
 let wren: Awaited<ReturnType<TestKarsId['addPerson']>>;
 
 beforeAll(async () => {
   server = await startKarsId();
   wren = await server.addPerson('wren');
   server.teams.set(wren.email, ['core']);
-  const app = await server.addApp({ redirectUri: REDIRECT }, wren.cookie);
+  app = await server.addApp({ redirectUri: REDIRECT }, wren.cookie);
   kars = createKarsId({ ...app, redirectUri: REDIRECT, issuer: server.url });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 afterAll(() => server.stop());
@@ -56,6 +65,13 @@ describe('signing in', () => {
     await expect(kars.finish(search, attempt)).rejects.toMatchObject({ code: 'denied' });
   });
 
+  it.each(['server_error', 'temporarily_unavailable'])('does not call %s a refusal', async (problem) => {
+    const { attempt } = await kars.start();
+    const issuer = encodeURIComponent(`${server.url}/api/auth`);
+    const search = `?error=${problem}&state=${attempt.state}&iss=${issuer}`;
+    await expect(kars.finish(search, attempt)).rejects.not.toBeInstanceOf(KarsIdError);
+  });
+
   it('turns away someone who lost access halfway', async () => {
     const moss = await server.addPerson('moss');
     const { url, attempt } = await kars.start();
@@ -78,6 +94,96 @@ describe('checking someone again', () => {
 
   it('returns null for a made-up token', async () => {
     expect(await kars.getUser('nope', wren.id)).toBeNull();
+  });
+
+  it('tells a KARS ID that is out of reach from one bad answer', async () => {
+    const { userinfo_endpoint: userInfo } = await (
+      await fetch(`${server.url}/.well-known/openid-configuration`)
+    ).json();
+    const realFetch = globalThis.fetch;
+    const answers = vi.fn<() => Response>();
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input) === userInfo ? answers() : realFetch(input, init)
+    );
+    const outOfReach = { code: 'unreachable' };
+    answers.mockImplementation(() => {
+      throw new TypeError('no network');
+    });
+    await expect(kars.getUser('any', wren.id)).rejects.toMatchObject(outOfReach);
+    answers.mockImplementation(() => new Response(null, { status: 503 }));
+    await expect(kars.getUser('any', wren.id)).rejects.toMatchObject(outOfReach);
+    answers.mockImplementation(() => new Response(null, { status: 500 }));
+    await expect(kars.getUser('any', wren.id)).rejects.not.toBeInstanceOf(KarsIdError);
+  });
+});
+
+describe('a logout', () => {
+  async function startLogouts() {
+    const { publicKey, privateKey } = await generateKeyPair('EdDSA');
+    const network = { isDown: false };
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input).endsWith('/jwks')) return realFetch(input, init);
+      if (network.isDown) throw new TypeError('no network');
+      return Response.json({ keys: [{ ...(await exportJWK(publicKey)), kid: 'one', alg: 'EdDSA' }] });
+    });
+
+    function sign(madeAt: number, claims = {}) {
+      return new SignJWT({ events: { 'http://schemas.openid.net/event/backchannel-logout': {} }, ...claims })
+        .setProtectedHeader({ alg: 'EdDSA', kid: 'one', typ: 'logout+jwt' })
+        .setIssuer(`${server.url}/api/auth`)
+        .setAudience(app.clientId)
+        .setSubject(wren.id)
+        .setJti('one')
+        .setIssuedAt(madeAt)
+        .setExpirationTime(madeAt + 120)
+        .sign(privateKey);
+    }
+
+    return { sign, network, kars: createKarsId({ ...app, redirectUri: REDIRECT, issuer: server.url }) };
+  }
+
+  const now = Math.floor(Date.now() / 1000);
+
+  it('names the person, even when the clocks differ a little', async () => {
+    const logouts = await startLogouts();
+    for (const madeAt of [now, now + 20, now - 140]) {
+      expect(await logouts.kars.readLogout(await logouts.sign(madeAt))).toEqual({
+        userId: wren.id,
+        sessionId: null,
+        issuedAt: madeAt
+      });
+    }
+  });
+
+  it('refuses a bad token', async () => {
+    const logouts = await startLogouts();
+    const refused = { code: 'bad_token' };
+    await expect(logouts.kars.readLogout('nope')).rejects.toMatchObject(refused);
+    await expect(logouts.kars.readLogout(await logouts.sign(now + 90))).rejects.toMatchObject(refused);
+    await expect(logouts.kars.readLogout(await logouts.sign(now, { nonce: 'a' }))).rejects.toMatchObject(refused);
+    await expect(logouts.kars.readLogout(await logouts.sign(now, { events: {} }))).rejects.toMatchObject(refused);
+  });
+
+  it('does not blame the token when the keys are out of reach', async () => {
+    const logouts = await startLogouts();
+    logouts.network.isDown = true;
+    await expect(logouts.kars.readLogout(await logouts.sign(now))).rejects.toThrow('no network');
+  });
+});
+
+describe('a KARS ID that hangs', () => {
+  it('is given up on after five seconds', { timeout: 10_000 }, async () => {
+    const silent = createServer(() => {});
+    await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve));
+    const issuer = `http://localhost:${(silent.address() as AddressInfo).port}`;
+    const startedAt = performance.now();
+    await expect(createKarsId({ ...app, redirectUri: REDIRECT, issuer }).getUser('any', wren.id)).rejects.toMatchObject(
+      { code: 'unreachable' }
+    );
+    expect(performance.now() - startedAt).toBeLessThan(7000);
+    silent.closeAllConnections();
+    silent.close();
   });
 });
 

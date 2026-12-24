@@ -23,6 +23,17 @@ export class MailError extends Error {
 
 const TIMEOUT_MS = 10_000;
 const TRIES = 2;
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+function isSafe(address: string) {
+  const url = URL.canParse(address) ? new URL(address) : null;
+  return url?.protocol === 'https:' || (url?.protocol === 'http:' && LOCAL_HOSTS.has(url.hostname));
+}
+
+function reasonIn(answer: { error?: string | { message?: unknown } } | null, key: string) {
+  const reason = typeof answer?.error === 'object' ? answer.error?.message : answer?.error;
+  return typeof reason === 'string' ? `: ${reason.replaceAll(key, '[key]')}` : '';
+}
 
 async function post(url: string, key: string, body: string) {
   try {
@@ -34,24 +45,26 @@ async function post(url: string, key: string, body: string) {
       signal: AbortSignal.timeout(TIMEOUT_MS)
     });
     if (response.ok) return null;
-    const answer: unknown = await response.json().catch(() => null);
-    const reason = answer && typeof answer === 'object' && 'error' in answer ? `: ${String(answer.error)}` : '';
+    const reason = reasonIn(await response.json().catch(() => null), key);
     return new MailError(response.status, `The mail server refused the email (${response.status})${reason}`);
   } catch (error) {
-    return new MailError(null, 'The mail server did not answer.', { cause: error });
+    // The error for a key that is no valid header repeats the key.
+    const cause = String(error).includes(key) ? undefined : error;
+    return new MailError(null, 'The mail server did not answer.', { cause });
   }
 }
 
 export async function sendMail({ idempotencyKey = randomUUID(), ...mail }: Mail): Promise<void> {
   const url = process.env.KARS_MAIL_URL;
-  const key = process.env.KARS_MAIL_KEY;
+  const key = process.env.KARS_MAIL_KEY?.trim();
   if (!url || !key) {
-    if (process.env.NODE_ENV === 'production') {
+    if (process.env.NODE_ENV !== 'development') {
       throw new MailError(null, 'Set KARS_MAIL_URL and KARS_MAIL_KEY to send email.');
     }
     console.info(`[mail] To: ${mail.to}\n[mail] Subject: ${mail.subject}\n${mail.text}`);
     return;
   }
+  if (!isSafe(url)) throw new MailError(null, 'KARS_MAIL_URL must start with https://.');
 
   const body = JSON.stringify({ ...mail, to: [mail.to].flat(), idempotencyKey });
   for (let attempt = 1; ; attempt += 1) {
