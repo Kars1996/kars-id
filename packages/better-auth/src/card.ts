@@ -1,3 +1,4 @@
+const FRAME_ID = 'kars-id-card';
 const HIDDEN_KEY = 'kars-id-card-hidden-until';
 const HIDE_FOR_MS = 24 * 60 * 60 * 1000;
 const ENTER_MS = 350;
@@ -29,9 +30,10 @@ function hideForNow() {
  * @returns A function that removes the card.
  */
 export function showKarsIdCard({ basePath = '/api/auth' }: KarsIdCardOptions = {}) {
-  if (isHidden()) return () => {};
+  if (isHidden() || document.getElementById(FRAME_ID)) return () => {};
 
   const frame = document.createElement('iframe');
+  frame.id = FRAME_ID;
   frame.src = `${basePath}/kars-id/card`;
   frame.title = 'Sign in with KARS ID';
   // The frame is see-through only while both sides use the same colour scheme.
