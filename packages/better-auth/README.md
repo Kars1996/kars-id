@@ -32,6 +32,24 @@ With both settings, new accounts come only from KARS ID: the plugin refuses `/si
 
 `/api/auth/kars-id/start` signs someone in and ends on `/`. Give this address to the KARS ID dashboard, so people who click your app arrive signed in. Someone who is already signed in keeps their session. If the sign-in can't finish, such as when `newAccounts` stops it, they land on `onAPIError.errorURL`, or on `/login` if you didn't set it, with the `error` in the address. It is `kars_id_unavailable` while KARS ID can't be reached.
 
+## The sign-in card
+
+A small card in the top right corner, for people who are already signed in to KARS ID in this browser and can open your app. Nobody else sees anything. Call it on pages for people who are signed out:
+
+```ts
+import { showKarsIdCard } from '@kars/id-better-auth/card';
+
+const removeCard = showKarsIdCard();
+```
+
+In React:
+
+```ts
+useEffect(() => showKarsIdCard(), []);
+```
+
+Its button goes through `/api/auth/kars-id/start`. Closing it hides it for a day. It works on `kars.bio` and its subdomains, because browsers hide the KARS ID sign-in from other sites. If your app sends a `Content-Security-Policy`, allow `https://kars.bio` in `frame-src`.
+
 ## Connecting an old account
 
 Do it while the person is signed in to the old account. Their data stays where it is, and the emails may differ:
