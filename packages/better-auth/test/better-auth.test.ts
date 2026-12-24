@@ -208,6 +208,23 @@ describe('a visit from the KARS ID dashboard', () => {
   });
 });
 
+describe('the sign-in card', () => {
+  it('comes from KARS ID, for this app on this address', async () => {
+    const app = await startApp();
+    const answer = await app.auth.handler(new Request(`${APP}/api/auth/kars-id/card?origin=https://evil.example`));
+    const card = new URL(answer.headers.get('location')!);
+    expect([answer.status, card.origin, card.pathname]).toEqual([302, server.url, '/one-tap']);
+    expect(Object.fromEntries(card.searchParams)).toEqual({ client_id: keys.clientId, origin: APP });
+  });
+
+  it('does not come for someone who is signed in', async () => {
+    const app = await startApp({ newAccounts: 'instant' });
+    const { cookie } = await app.signIn(wren.cookie);
+    const answer = await app.auth.handler(new Request(`${APP}/api/auth/kars-id/card`, { headers: { cookie } }));
+    expect(answer.status).toBe(204);
+  });
+});
+
 describe('old accounts', () => {
   it('connect from settings under another email and keep the same account', async () => {
     const app = await startApp({ keepEmailSignUp: true });

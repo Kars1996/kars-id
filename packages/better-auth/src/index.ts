@@ -117,6 +117,15 @@ export function karsId({
         if (!started) throw ctx.redirect('/');
         throw new APIError('FOUND', undefined, started.headers);
       }),
+      karsIdCard: createAuthEndpoint('/kars-id/card', { method: 'GET' }, async (ctx) => {
+        if (await getSessionFromCtx(ctx)) return new Response(null, { status: 204 });
+        const card = new URL('/one-tap', discoveryUrl(issuer));
+        card.search = new URLSearchParams({
+          client_id: clientId,
+          origin: new URL(ctx.context.baseURL).origin
+        }).toString();
+        throw ctx.redirect(card.href);
+      }),
       karsIdLogout: createAuthEndpoint(
         '/kars-id/logout',
         {
