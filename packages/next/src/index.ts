@@ -289,6 +289,8 @@ export function withKarsId({ public: open = [], rules = { '/*': { access: true }
     repairAddress(request);
     const path = cleanPath(request.nextUrl.pathname);
     if (path === null) return new Response(null, { status: 400 });
+    // With `skipProxyUrlNormalize`, Next does not say which page this data is for.
+    if (path.startsWith('/_next/data/')) return new Response(null, { status: 404 });
     if (path.startsWith(`${ROUTES}/`)) return keepPrivate(await handleRoute(request, path), path);
     const rule = findRule(path);
     if (!rule) return pass(request);

@@ -593,6 +593,13 @@ describe('the rules', () => {
     expect(() => withKarsId({ rules: { '/*': {} } })).toThrow('one of');
   });
 
+  it('refuse page data that Next was told not to translate', async () => {
+    vi.stubEnv('__NEXT_NO_MIDDLEWARE_URL_NORMALIZE', '1');
+    const browser = openBrowser({ rules: { '/admin/*': { password: true } } });
+    expect((await browser.visit('/_next/data/build/nl/admin.json')).status).toBe(404);
+    expect((await browser.visit('/_next/data/build/about.json')).status).toBe(404);
+  });
+
   it('refuse an address that hides its path', async () => {
     expect((await openBrowser().visit('/%zz')).status).toBe(400);
     expect((await openBrowser().visit('/a%2f..%2fadmin')).status).toBe(400);
