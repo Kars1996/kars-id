@@ -65,6 +65,6 @@ export async function deleteNote() {
 - With `skipProxyUrlNormalize` (`skipMiddlewareUrlNormalize` on Next 15), requests for page data in `pages/` get a 404, so Next loads the whole page instead
 - Answers from behind a lock are sent as `private, no-store`, so a CDN doesn't keep them. Build files in `/_next/static` stay in the visitor's own browser. Next always marks its optimised images as `public`, but it can only make them from images that aren't locked
 - Someone on so many teams that their session doesn't fit in a cookie (about 150) gets a page that says so
-- Post a form to `/kars-id/sign-out` to sign out of the site. The server also refuses a copy of that cookie, but keeps this in memory. After a restart, or on another server process, a copy works until the session ends, within the hour
+- Post a form to `/kars-id/sign-out` to sign out of the site. The server also refuses a copy of that cookie, but keeps this in memory. After a restart, or on another server process, a copy works until the session ends, within the hour. On Next 15 the same goes for `getKarsUser()` and `requireKarsUser()`, because middleware has its own memory there
 
 It accepts Next.js 15.5.28 and later 15 versions, and 16.4.1 and later. Older ones have published ways past the proxy, or to run code on the server.
