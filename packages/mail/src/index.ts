@@ -48,13 +48,15 @@ async function post(url: string, key: string, body: string) {
     const reason = reasonIn(await response.json().catch(() => null), key);
     return new MailError(response.status, `The mail server refused the email (${response.status})${reason}`);
   } catch (error) {
-    return new MailError(null, 'The mail server did not answer.', { cause: error });
+    // The error for a key that is no valid header repeats the key.
+    const cause = String(error).includes(key) ? undefined : error;
+    return new MailError(null, 'The mail server did not answer.', { cause });
   }
 }
 
 export async function sendMail({ idempotencyKey = randomUUID(), ...mail }: Mail): Promise<void> {
   const url = process.env.KARS_MAIL_URL;
-  const key = process.env.KARS_MAIL_KEY;
+  const key = process.env.KARS_MAIL_KEY?.trim();
   if (!url || !key) {
     if (process.env.NODE_ENV !== 'development') {
       throw new MailError(null, 'Set KARS_MAIL_URL and KARS_MAIL_KEY to send email.');
