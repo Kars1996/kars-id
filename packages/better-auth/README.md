@@ -48,7 +48,7 @@ In React:
 useEffect(() => showKarsIdCard(), []);
 ```
 
-Its button goes through `/api/auth/kars-id/start`. Closing it hides it for a day. It works on `kars.bio` and its subdomains, because browsers hide the KARS ID sign-in from other sites. If your app sends a `Content-Security-Policy`, allow `https://kars.bio` in `frame-src`.
+Its button goes through `/api/auth/kars-id/start`. Closing it hides it for a day. It works on `kars.bio` and its subdomains, because browsers hide the KARS ID sign-in from other sites. If your app sends a `Content-Security-Policy`, allow `'self'` and `https://kars.bio` in `frame-src`.
 
 ## Connecting an old account
 
@@ -61,5 +61,7 @@ await authClient.linkSocial({ provider: 'kars', callbackURL: '/settings' });
 ## Signing out
 
 When someone signs out of KARS ID, it posts to `/api/auth/kars-id/logout` and the plugin ends the session that came from that sign-in. Their other devices stay signed in. When someone loses access to the app or disconnects it, every session that KARS ID started there ends. Register that address with the app, or nothing is sent. This works with `secondaryStorage` too.
+
+With Vite, such as in TanStack Start, set `ssr: { noExternal: ['@kars/id-better-auth'] }`. Without it a production build can hold two copies of Better Auth, and signing out of KARS ID then ends nothing in your app.
 
 With Better Auth's `session.cookieCache` on, a browser keeps an ended session until its cached copy runs out. Keep `maxAge` short.
