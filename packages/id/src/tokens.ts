@@ -1,4 +1,4 @@
-import { errors, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from 'jose';
+import { errors, jwtVerify, type JWTPayload, type JWTVerifyGetKey, type JWTVerifyOptions } from 'jose';
 
 import { KarsIdError } from './errors.ts';
 
@@ -9,31 +9,35 @@ const KEY_PROBLEMS = new Set([errors.JOSEError.code, errors.JWKSTimeout.code, er
 /** `issuedAt` counts in seconds, like the `iat` of the ID token it ends. */
 export type KarsLogout = { userId: string | null; sessionId: string | null; issuedAt: number };
 
-type LogoutCheck = { issuer: string; clientId: string; keys: JWTVerifyGetKey };
+export type TokenCheck = { issuer: string; clientId: string; keys: JWTVerifyGetKey };
+
+type TokenKind = Pick<JWTVerifyOptions, 'typ' | 'requiredClaims' | 'maxTokenAge'>;
 
 function badToken(reason: string, cause?: unknown) {
   return new KarsIdError('bad_token', reason, { cause });
 }
 
-async function verify(token: string, { issuer, clientId, keys }: LogoutCheck): Promise<JWTPayload> {
+async function verify(token: string, { issuer, clientId, keys }: TokenCheck, kind: TokenKind): Promise<JWTPayload> {
   try {
     const { payload } = await jwtVerify(token, keys, {
+      ...kind,
       issuer,
       audience: clientId,
-      typ: 'logout+jwt',
-      requiredClaims: ['iat', 'jti', 'events'],
-      maxTokenAge: '5 minutes',
       clockTolerance: CLOCK_TOLERANCE_S
     });
     return payload;
   } catch (error) {
     if (!(error instanceof errors.JOSEError) || KEY_PROBLEMS.has(error.code)) throw error;
-    throw badToken('KARS ID did not send this logout.', error);
+    throw badToken('KARS ID did not send this token.', error);
   }
 }
 
-export async function readLogoutToken(token: string, check: LogoutCheck): Promise<KarsLogout> {
-  const payload = await verify(token, check);
+export async function readLogoutToken(token: string, check: TokenCheck): Promise<KarsLogout> {
+  const payload = await verify(token, check, {
+    typ: 'logout+jwt',
+    requiredClaims: ['iat', 'jti', 'events'],
+    maxTokenAge: '5 minutes'
+  });
   const events = payload.events;
   if (!events || typeof events !== 'object' || !(LOGOUT_EVENT in events)) {
     throw badToken('The token is not a logout token.');
@@ -44,4 +48,13 @@ export async function readLogoutToken(token: string, check: LogoutCheck): Promis
   const userId = payload.sub ?? null;
   if (!sessionId && !userId) throw badToken('The logout token names nobody.');
   return { userId, sessionId, issuedAt: payload.iat! };
+}
+
+export async function readAdminToken(token: string, check: TokenCheck) {
+  const { sub } = await verify(token, check, {
+    typ: 'kars-admin+jwt',
+    requiredClaims: ['exp', 'iat', 'sub'],
+    maxTokenAge: '90 seconds'
+  });
+  return { userId: sub! };
 }

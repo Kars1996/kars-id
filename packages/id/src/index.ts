@@ -3,12 +3,12 @@ import * as oidc from 'openid-client';
 
 import { discoveryUrl, isLocal } from './address.ts';
 import { KarsIdError } from './errors.ts';
-import { readLogoutToken } from './logout.ts';
+import { readAdminToken, readLogoutToken, type TokenCheck } from './tokens.ts';
 import { toKarsUser, type KarsUser } from './user.ts';
 
 export { discoveryUrl } from './address.ts';
 export { KarsIdError, type KarsIdErrorCode } from './errors.ts';
-export type { KarsLogout } from './logout.ts';
+export type { KarsLogout } from './tokens.ts';
 export type { KarsUser } from './user.ts';
 
 export type KarsIdOptions = {
@@ -141,14 +141,22 @@ export function createKarsId({ clientId, clientSecret, redirectUri, issuer, scop
     }
   }
 
-  async function readLogout(token: string) {
+  async function tokenCheck(): Promise<TokenCheck> {
     const { issuer: announced, jwks_uri: jwksUri } = (await configure()).serverMetadata();
     if (!jwksUri) throw new Error('KARS ID does not publish its keys.');
     keys ??= createRemoteJWKSet(new URL(jwksUri));
-    return readLogoutToken(token, { issuer: announced, clientId, keys });
+    return { issuer: announced, clientId, keys };
   }
 
-  return { start, finish, getUser, readLogout };
+  async function readLogout(token: string) {
+    return readLogoutToken(token, await tokenCheck());
+  }
+
+  async function readAdmin(token: string) {
+    return readAdminToken(token, await tokenCheck());
+  }
+
+  return { start, finish, getUser, readLogout, readAdmin };
 }
 
 export type KarsId = ReturnType<typeof createKarsId>;

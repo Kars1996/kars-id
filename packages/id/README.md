@@ -37,3 +37,4 @@ Pass `scopes: ['role']` to `createKarsId` to learn if someone is an admin of KAR
 - `start({ signUp: true })` opens the sign-up page
 - `getUser(accessToken, userId)` asks about someone again. It returns `null` once they lose access, and throws a `KarsIdError` with the code `unreachable` when KARS ID does not answer within 5 seconds
 - `readLogout(token)` checks the `logout_token` that KARS ID posts to your logout address, and returns `userId`, `sessionId` and `issuedAt`. With a `sessionId`, end that one session. Without it, end them all. It throws a `KarsIdError` with the code `bad_token` for a token to refuse with a 400. Answer any other error with a 503
+- `readAdmin(token)` checks the bearer token of a request that KARS ID makes for one of its admins, such as adding someone from its dashboard. It returns the `userId` of that admin, and throws like `readLogout`. A token works for 90 seconds
