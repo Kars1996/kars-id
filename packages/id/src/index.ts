@@ -16,6 +16,8 @@ export type KarsIdOptions = {
   clientSecret: string;
   redirectUri: string;
   issuer?: string;
+  /** Asked for on top of `openid profile email`, such as `role`. An admin has to allow each one for the app. */
+  scopes?: string[];
 };
 
 export type KarsAttempt = { state: string; nonce: string; verifier: string };
@@ -49,7 +51,7 @@ function unreachable(cause: unknown): never {
   throw new KarsIdError('unreachable', 'KARS ID did not answer.', { cause });
 }
 
-export function createKarsId({ clientId, clientSecret, redirectUri, issuer }: KarsIdOptions) {
+export function createKarsId({ clientId, clientSecret, redirectUri, issuer, scopes = [] }: KarsIdOptions) {
   const address = discoveryUrl(issuer);
   let found: Promise<oidc.Configuration> | undefined;
   let keys: JWTVerifyGetKey | undefined;
@@ -83,7 +85,7 @@ export function createKarsId({ clientId, clientSecret, redirectUri, issuer }: Ka
     };
     const url = oidc.buildAuthorizationUrl(config, {
       redirect_uri: redirectUri,
-      scope: 'openid profile email',
+      scope: ['openid', 'profile', 'email', ...scopes].join(' '),
       state: attempt.state,
       nonce: attempt.nonce,
       code_challenge: await oidc.calculatePKCECodeChallenge(attempt.verifier),

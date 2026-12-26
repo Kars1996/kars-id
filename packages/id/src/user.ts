@@ -5,6 +5,8 @@ export type KarsUser = {
   email: string;
   emailVerified: boolean;
   picture: string | null;
+  /** `null` unless the app asked for the `role` scope. */
+  role: 'admin' | 'user' | null;
   teams: string[];
 };
 
@@ -24,6 +26,7 @@ export function toKarsUser(claims: Record<string, unknown>): KarsUser {
     email,
     emailVerified: claims.email_verified === true,
     picture: text(claims.picture),
+    role: claims.role === 'admin' || claims.role === 'user' ? claims.role : null,
     teams: Array.isArray(claims.teams) ? claims.teams.filter((team) => typeof team === 'string') : []
   };
 }
