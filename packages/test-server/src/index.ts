@@ -10,10 +10,11 @@ import { jwt } from 'better-auth/plugins';
 
 const PASSWORD = 'a-long-test-password';
 
-type NewApp = { redirectUri: string; logoutUri?: string };
+type NewApp = { redirectUri: string; logoutUri?: string; scopes?: string[] };
 
 export async function startKarsId() {
   const teams = new Map<string, string[]>();
+  const admins = new Set<string>();
   const turnedAway = new Set<string>();
   const server = createServer();
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -40,6 +41,7 @@ export async function startKarsId() {
       oauthProvider({
         loginPage: '/login',
         consentPage: '/authorize',
+        scopes: ['openid', 'profile', 'email', 'offline_access', 'role'],
         silenceWarnings: { oauthAuthServerConfig: true, openidConfig: true },
         allowInsecureRedirectUri: (redirect) => redirect.hostname === 'localhost',
         clientPrivileges: () => true,
@@ -47,9 +49,10 @@ export async function startKarsId() {
           checkAccess(user.email);
           return {};
         },
-        customUserInfoClaims({ user }) {
+        customUserInfoClaims({ user, scopes }) {
           checkAccess(user.email);
-          return { teams: teams.get(user.email) ?? [] };
+          const role = admins.has(user.email) ? 'admin' : 'user';
+          return { teams: teams.get(user.email) ?? [], ...(scopes.includes('role') ? { role } : {}) };
         }
       })
     ]
@@ -89,12 +92,12 @@ export async function startKarsId() {
     return cookiesOf(headers);
   }
 
-  async function addApp({ redirectUri, logoutUri }: NewApp, cookie: string) {
+  async function addApp({ redirectUri, logoutUri, scopes = [] }: NewApp, cookie: string) {
     const app = await auth.api.adminCreateOAuthClient({
       body: {
         client_name: 'test app',
         redirect_uris: [redirectUri],
-        scope: 'openid profile email',
+        scope: ['openid', 'profile', 'email', ...scopes].join(' '),
         token_endpoint_auth_method: 'client_secret_basic',
         application_type: 'web',
         grant_types: ['authorization_code'],
@@ -124,7 +127,7 @@ export async function startKarsId() {
     return new Promise((resolve) => server.close(resolve));
   }
 
-  return { url, teams, turnedAway, addPerson, signInAgain, addApp, visit, signOut, stop };
+  return { url, teams, admins, turnedAway, addPerson, signInAgain, addApp, visit, signOut, stop };
 }
 
 export type TestKarsId = Awaited<ReturnType<typeof startKarsId>>;
