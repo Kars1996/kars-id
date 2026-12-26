@@ -44,10 +44,10 @@ Each package works without the others.
 The packages are not on npm yet. Install them from a [release](https://github.com/Kars1996/kars-id/releases) by its address, and your lockfile keeps the hash:
 
 ```bash
-pnpm add https://github.com/Kars1996/kars-id/releases/download/v0.1.0/kars-id-next-0.1.0.tgz
+pnpm add https://github.com/Kars1996/kars-id/releases/download/v0.2.0/kars-id-next-0.2.0.tgz
 ```
 
-The files are `kars-id-0.1.0.tgz`, `kars-id-next-0.1.0.tgz`, `kars-id-better-auth-0.1.0.tgz` and `kars-id-mail-0.1.0.tgz`.
+The files are `kars-id-0.2.0.tgz`, `kars-id-next-0.2.0.tgz`, `kars-id-better-auth-0.2.0.tgz` and `kars-id-mail-0.2.0.tgz`.
 
 ## Register an app
 
@@ -97,7 +97,7 @@ The tests start a small KARS ID in memory and sign in to it for real, so they ne
 ## Releasing
 
 1. Raise the version in the four `package.json` files. They share one version.
-2. Merge to `main`, then push a tag with that version, such as `v0.1.0`.
+2. Merge to `main`, then push a tag with that version, such as `v0.2.0`.
 3. The `release` workflow refuses a tag that isn't on `main`, runs the checks and attaches the four files to a GitHub release.
 
 ## Status

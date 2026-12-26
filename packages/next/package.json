@@ -1,6 +1,6 @@
 {
   "name": "@kars/id-next",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Lock pages of a Next.js site with KARS ID or a password",
   "license": "MIT",
   "repository": {
