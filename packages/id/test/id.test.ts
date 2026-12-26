@@ -37,6 +37,27 @@ describe('signing in', () => {
     expect(expiresAt).toBeGreaterThan(Date.now());
   });
 
+  it('returns the role only to an app that asks for it', async () => {
+    const withRole = await server.addApp({ redirectUri: REDIRECT, scopes: ['role'] }, wren.cookie);
+    async function readRole(scopes?: string[]) {
+      const client = createKarsId({ ...withRole, redirectUri: REDIRECT, issuer: server.url, scopes });
+      const { url, attempt } = await client.start();
+      const landed = await server.visit(url, wren.cookie);
+      return (await client.finish(landed.search, attempt)).user.role;
+    }
+    expect(await readRole()).toBeNull();
+    expect(await readRole(['role'])).toBe('user');
+    server.admins.add(wren.email);
+    expect(await readRole(['role'])).toBe('admin');
+  });
+
+  it('refuses a scope that the app may not ask for', async () => {
+    const asking = createKarsId({ ...app, redirectUri: REDIRECT, issuer: server.url, scopes: ['role'] });
+    const { url, attempt } = await asking.start();
+    const landed = await server.visit(url, wren.cookie);
+    await expect(asking.finish(landed.search, attempt)).rejects.toMatchObject({ code: 'denied' });
+  });
+
   it('asks KARS ID for the sign-up page', async () => {
     const { url } = await kars.start({ signUp: true });
     expect(new URL(url).searchParams.get('prompt')).toBe('create');

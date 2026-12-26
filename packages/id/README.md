@@ -24,9 +24,13 @@ Finish it on the redirect address:
 const { user, accessToken, expiresAt, sessionId } = await kars.finish(url.search, attempt);
 ```
 
-`user` has `id`, `name`, `username`, `email`, `emailVerified`, `picture` and `teams`. Store `user.id`, because people can change everything else. `expiresAt` is in milliseconds.
+`user` has `id`, `name`, `username`, `email`, `emailVerified`, `picture`, `role` and `teams`. Store `user.id`, because people can change everything else. `expiresAt` is in milliseconds.
 
 `finish` throws a `KarsIdError` with a `code`: `denied` when KARS ID turned the person away or they cancelled, and `expired` when the sign-in is too old or began in another browser.
+
+## Roles
+
+Pass `scopes: ['role']` to `createKarsId` to learn if someone is an admin of KARS ID. `user.role` is then `admin` or `user`, and `null` without the scope. Turn on Role for the app in KARS ID first, or the sign-in is refused. When a role changes, KARS ID signs the person out of the app, so the next sign-in brings the new one.
 
 ## Other calls
 
