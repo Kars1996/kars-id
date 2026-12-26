@@ -138,8 +138,8 @@ describe('checking someone again', () => {
   });
 });
 
-describe('a logout', () => {
-  async function startLogouts() {
+describe('a token from KARS ID', () => {
+  async function startTokens() {
     const { publicKey, privateKey } = await generateKeyPair('EdDSA');
     const network = { isDown: false };
     const realFetch = globalThis.fetch;
@@ -149,11 +149,11 @@ describe('a logout', () => {
       return Response.json({ keys: [{ ...(await exportJWK(publicKey)), kid: 'one', alg: 'EdDSA' }] });
     });
 
-    function sign(madeAt: number, claims = {}) {
-      return new SignJWT({ events: { 'http://schemas.openid.net/event/backchannel-logout': {} }, ...claims })
-        .setProtectedHeader({ alg: 'EdDSA', kid: 'one', typ: 'logout+jwt' })
+    function signAs(typ: string, madeAt: number, claims = {}, clientId = app.clientId) {
+      return new SignJWT(claims)
+        .setProtectedHeader({ alg: 'EdDSA', kid: 'one', typ })
         .setIssuer(`${server.url}/api/auth`)
-        .setAudience(app.clientId)
+        .setAudience(clientId)
         .setSubject(wren.id)
         .setJti('one')
         .setIssuedAt(madeAt)
@@ -161,13 +161,18 @@ describe('a logout', () => {
         .sign(privateKey);
     }
 
-    return { sign, network, kars: createKarsId({ ...app, redirectUri: REDIRECT, issuer: server.url }) };
+    function sign(madeAt: number, claims = {}) {
+      const events = { 'http://schemas.openid.net/event/backchannel-logout': {} };
+      return signAs('logout+jwt', madeAt, { events, ...claims });
+    }
+
+    return { sign, signAs, network, kars: createKarsId({ ...app, redirectUri: REDIRECT, issuer: server.url }) };
   }
 
   const now = Math.floor(Date.now() / 1000);
 
   it('names the person, even when the clocks differ a little', async () => {
-    const logouts = await startLogouts();
+    const logouts = await startTokens();
     for (const madeAt of [now, now + 20, now - 140]) {
       expect(await logouts.kars.readLogout(await logouts.sign(madeAt))).toEqual({
         userId: wren.id,
@@ -178,7 +183,7 @@ describe('a logout', () => {
   });
 
   it('refuses a bad token', async () => {
-    const logouts = await startLogouts();
+    const logouts = await startTokens();
     const refused = { code: 'bad_token' };
     await expect(logouts.kars.readLogout('nope')).rejects.toMatchObject(refused);
     await expect(logouts.kars.readLogout(await logouts.sign(now + 90))).rejects.toMatchObject(refused);
@@ -186,8 +191,19 @@ describe('a logout', () => {
     await expect(logouts.kars.readLogout(await logouts.sign(now, { events: {} }))).rejects.toMatchObject(refused);
   });
 
+  it('names the admin who asks, and refuses every other token', async () => {
+    const { kars: client, sign, signAs } = await startTokens();
+    const kind = 'kars-admin+jwt';
+    expect(await client.readAdmin(await signAs(kind, now))).toEqual({ userId: wren.id });
+    const refused = { code: 'bad_token' };
+    await expect(client.readAdmin(await sign(now))).rejects.toMatchObject(refused);
+    await expect(client.readAdmin(await signAs(kind, now - 125))).rejects.toMatchObject(refused);
+    await expect(client.readAdmin(await signAs(kind, now, {}, 'another-app'))).rejects.toMatchObject(refused);
+    await expect(client.readLogout(await signAs(kind, now))).rejects.toMatchObject(refused);
+  });
+
   it('does not blame the token when the keys are out of reach', async () => {
-    const logouts = await startLogouts();
+    const logouts = await startTokens();
     logouts.network.isDown = true;
     await expect(logouts.kars.readLogout(await logouts.sign(now))).rejects.toThrow('no network');
   });
